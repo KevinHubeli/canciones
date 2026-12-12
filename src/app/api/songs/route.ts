@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSong, findSongWithSameTitle, getSongSummariesByIds, listSongs } from "@/lib/songs";
-import { requireAdmin } from "@/lib/session";
+import { getAuthenticatedSession } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 import { normalizePlainChords } from "@/lib/chords";
 import { SONG_TAGS, NO_CHORDS_FILTER } from "@/lib/tags";
-import { isUuid, parseBpm, parseIntParam, parseNotes } from "@/lib/validation";
+import { checkSongTextLengths, isUuid, parseBpm, parseIntParam, parseNotes } from "@/lib/validation";
 
 const DEFAULT_LIMIT = 24;
 const MAX_LIMIT = 500;
+// La búsqueda es pública: se acota para que nadie mande textos enormes a similarity().
+const MAX_QUERY_LENGTH = 200;
 const ALL_FILTERS: string[] = [...SONG_TAGS, NO_CHORDS_FILTER];
 
 export async function GET(request: NextRequest) {
@@ -25,7 +28,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const q = params.get("q")?.trim() || undefined;
+  const q = params.get("q")?.trim().slice(0, MAX_QUERY_LENGTH) || undefined;
   const tags = params
     .getAll("tag")
     .map((t) => t.trim())
@@ -47,26 +50,13 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!(await requireAdmin())) {
+  const session = await getAuthenticatedSession();
+  if (!session) {
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
 
-  let body: {
-    title?: unknown;
-    artist?: unknown;
-    originalKey?: unknown;
-    category?: unknown;
-    tags?: unknown;
-    body?: unknown;
-    bpm?: unknown;
-    notes?: unknown;
-    force?: unknown;
-  };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
 
   if (typeof body.title !== "string" || !body.title.trim()) {
     return NextResponse.json({ error: "Falta el título." }, { status: 400 });
@@ -74,6 +64,8 @@ export async function POST(request: NextRequest) {
   if (typeof body.body !== "string" || !body.body.trim()) {
     return NextResponse.json({ error: "Falta la letra." }, { status: 400 });
   }
+  const tooLongError = checkSongTextLengths(body);
+  if (tooLongError) return NextResponse.json({ error: tooLongError }, { status: 400 });
   const bpm = parseBpm(body.bpm);
   if (!bpm.ok) return NextResponse.json({ error: bpm.error }, { status: 400 });
   const notes = parseNotes(body.notes);
@@ -81,7 +73,7 @@ export async function POST(request: NextRequest) {
 
   try {
     // Evita cargar dos veces la misma canción; con force: true se guarda igual.
-    if (body.force !== true) {
+    if (body.force !== true && body.allowDuplicate !== true) {
       const existing = await findSongWithSameTitle(body.title);
       if (existing) {
         return NextResponse.json(
@@ -110,7 +102,13 @@ export async function POST(request: NextRequest) {
       bpm: bpm.value,
       notes: notes.value,
     });
-    await logAudit({ action: "create", entity: "song", entityId: song.id, title: song.title });
+    await logAudit({
+      action: "create",
+      entity: "song",
+      entityId: song.id,
+      title: song.title,
+      username: session.username,
+    });
     return NextResponse.json({ song });
   } catch (err) {
     console.error("POST /api/songs failed:", err);

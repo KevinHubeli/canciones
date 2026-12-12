@@ -5,6 +5,8 @@ import {
   linesPerColumnAt,
   MAX_PAGES_PER_SONG,
   CHORD_COLOR,
+  pptxContentDisposition,
+  pptxFileNames,
 } from "./src/lib/pptx-layout";
 
 let failures = 0;
@@ -189,6 +191,22 @@ runCase(
   // Dos columnas con pocas líneas: el corte nunca debe dejar un acorde solo al final.
   runCase("texto plano completo", plain);
   runCase("texto plano transportado", plain, 2);
+}
+
+{
+  // Cortar a 100 caracteres no puede dejar medio emoji (encodeURIComponent lanzaría URIError).
+  const title = "a".repeat(99) + "🎵🎵";
+  let header = "";
+  let threw = false;
+  try {
+    header = pptxContentDisposition(title);
+  } catch {
+    threw = true;
+  }
+  check("filename: emoji partido al cortar no rompe el header", !threw && header.includes("filename*=UTF-8''"));
+  check("filename: título vacío o solo símbolos => power", pptxFileNames("").ascii === "power.pptx" && pptxFileNames('"/\\').unicode === "power.pptx");
+  check("filename: emoji solo => ascii de respaldo", pptxFileNames("🎵").ascii === "power.pptx");
+  check("filename: comillas fuera del filename ascii", !pptxContentDisposition('Di"os\r\nX: y').slice(0, 40).includes('""'));
 }
 
 console.log(`\n\nRESULTADO: ${passed} OK, ${failures} FAIL`);

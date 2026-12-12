@@ -37,7 +37,10 @@
   function isCacheableUrl(pathname, searchParams) {
     if (isNeverCachePath(pathname)) return false;
     // Cada búsqueda distinta sería una entrada nueva en el caché: solo se guarda el listado base.
-    if (pathname === "/api/songs" && searchParams && searchParams.has("q")) return false;
+    // Lo mismo con ?ids= (chequeo de "Recientes"): una entrada por cada combinación de ids.
+    if (pathname === "/api/songs" && searchParams && (searchParams.has("q") || searchParams.has("ids"))) {
+      return false;
+    }
     return true;
   }
 

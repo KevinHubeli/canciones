@@ -65,13 +65,17 @@ export default function SongVersions({
   useEffect(() => {
     let cancelled = false;
     fetch(`/api/songs/${songId}/versions`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error())))
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((data) => {
         if (!cancelled) setVersions(data.versions ?? []);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setError("No pudimos cargar las versiones.");
+        setError(
+          err instanceof Error && err.message === "401"
+            ? "Se venció la sesión. Entrá de nuevo y volvé a abrir esta pantalla."
+            : "No pudimos cargar las versiones."
+        );
         setVersions([]);
       });
     return () => {
@@ -89,7 +93,8 @@ export default function SongVersions({
   const items = useMemo(() => (diff ? collapseSame(diff, 2) : null), [diff]);
 
   async function handleRevert() {
-    if (!selected) return;
+    // Un segundo toque en "Volver" no tiene que repetir el pedido (guardaría dos veces el estado actual).
+    if (!selected || reverting) return;
     setReverting(true);
     setError(null);
     try {
@@ -98,13 +103,20 @@ export default function SongVersions({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "");
+        throw new Error(
+          res.status === 401
+            ? "Se venció la sesión. Entrá de nuevo y probá otra vez."
+            : (typeof data.error === "string" ? data.error : "")
+        );
       }
+      // Se queda "reverting" en true hasta cambiar de pantalla.
       router.push(`/admin/${songId}/editar`);
       router.refresh();
     } catch (err) {
       setError(
-        err instanceof Error && err.message ? err.message : "No se pudo volver a esa versión."
+        err instanceof Error && err.message
+          ? err.message
+          : "No se pudo volver a esa versión. Revisá tu conexión y probá de nuevo."
       );
       setConfirming(false);
       setReverting(false);
@@ -288,25 +300,35 @@ export default function SongVersions({
             </pre>
           )}
 
-          <button
-            onClick={() => setConfirming(true)}
-            disabled={reverting}
-            className="rounded-full bg-accent py-2.5 text-sm font-semibold text-night disabled:opacity-60"
-          >
-            {current ? "Volver a esta versión" : "Recuperar esta versión"}
-          </button>
+          {current ? (
+            <button
+              onClick={() => setConfirming(true)}
+              disabled={reverting}
+              className="rounded-full bg-accent py-2.5 text-sm font-semibold text-night disabled:opacity-60"
+            >
+              Volver a esta versión
+            </button>
+          ) : (
+            // El servidor solo vuelve a una versión si la canción está en el cancionero:
+            // si está en la papelera hay que restaurarla primero.
+            <p className="rounded-xl bg-plum/40 px-3 py-2 text-sm text-lilac-light">
+              Para recuperar esta versión, primero restaurá la canción desde{" "}
+              <Link href="/admin/papelera" className="text-mist underline">
+                la papelera
+              </Link>{" "}
+              y después volvé acá.
+            </p>
+          )}
         </section>
       )}
 
       <ConfirmDialog
-        open={confirming}
+        open={confirming && current !== null}
         title="¿Volver a esta versión?"
         message={
           reverting
             ? "Volviendo..."
-            : current
-              ? "La canción va a quedar como estaba entonces. La versión actual se guarda en el historial, así que podés deshacerlo."
-              : "Vamos a recuperar la canción con el contenido de esta versión."
+            : "La canción va a quedar como estaba entonces. La versión actual se guarda en el historial, así que podés deshacerlo."
         }
         confirmLabel="Volver a esta versión"
         danger

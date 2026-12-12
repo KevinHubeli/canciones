@@ -56,18 +56,30 @@ export default function AutoMatchChords() {
   const [order, setOrder] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const stopRef = useRef(false);
+  const runningRef = useRef(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     fetch("/api/songs/without-chords")
       .then((res) => {
-        if (!res.ok) throw new Error("no ok");
+        if (!res.ok) throw new Error(String(res.status));
         return res.json();
       })
-      .then((data) => setSongs(data.songs ?? []))
-      .catch(() => {
+      .then((data) => {
+        if (!cancelled) setSongs(data.songs ?? []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSessionExpired(err instanceof Error && err.message === "401");
         setLoadError(true);
         setSongs([]);
       });
+    return () => {
+      cancelled = true;
+      // Si se sale de la pantalla en medio de la búsqueda, no se siguen reemplazando letras a escondidas.
+      stopRef.current = true;
+    };
   }, []);
 
   async function matchOne(song: SongStub, dry: boolean): Promise<Outcome | "unauthorized"> {
@@ -116,9 +128,11 @@ export default function AutoMatchChords() {
   }
 
   async function runPass(list: SongStub[], dry: boolean) {
-    if (list.length === 0) return;
+    if (list.length === 0 || runningRef.current) return;
+    runningRef.current = true;
     setRunning(true);
     setNotice(null);
+    setSessionExpired(false);
     setProgress({ done: 0, total: list.length });
     stopRef.current = false;
 
@@ -126,7 +140,10 @@ export default function AutoMatchChords() {
       if (stopRef.current) break;
       const result = await matchOne(list[i], dry);
       if (result === "unauthorized") {
-        setNotice("Se venció la sesión. Volvé a entrar y seguí desde donde quedaste.");
+        setSessionExpired(true);
+        setNotice("Se venció la sesión. Entrá de nuevo en otra pestaña y seguí desde donde quedaste.");
+        // Se corta todo: también el reintento en cadena de "Reintentar las con error".
+        stopRef.current = true;
         break;
       }
       setOutcomes((prev) => ({ ...prev, [result.id]: result }));
@@ -135,6 +152,7 @@ export default function AutoMatchChords() {
       // Pausa chica entre pedidos para no saturar a LaCuerda.
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
+    runningRef.current = false;
     setRunning(false);
   }
 
@@ -164,12 +182,27 @@ export default function AutoMatchChords() {
 
       {loadError && (
         <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
-          No pudimos cargar la lista de canciones. Volvé a abrir esta pantalla.
+          {sessionExpired
+            ? "Se venció la sesión."
+            : "No pudimos cargar la lista de canciones. Volvé a abrir esta pantalla."}
         </p>
       )}
-      {notice && (
+      {(notice || (loadError && sessionExpired)) && (
         <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
           {notice}
+          {sessionExpired && (
+            <>
+              {" "}
+              <a
+                href="/admin/login?next=%2Fadmin%2Fauto-acordes"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold underline"
+              >
+                Entrar en otra pestaña
+              </a>
+            </>
+          )}
         </p>
       )}
 

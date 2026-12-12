@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logAudit } from "@/lib/audit";
 import { isOwner } from "@/lib/session";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 import { createUser, listUsers, normalizeUsername, validateNewUser } from "@/lib/users";
 
 // Solo el dueño (el usuario de las variables de entorno) administra a los demás.
@@ -21,12 +22,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "No autorizado." }, { status: 403 });
   }
 
-  let body: { username?: unknown; password?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
   if (typeof body.username !== "string" || typeof body.password !== "string") {
     return NextResponse.json({ error: "Faltan el usuario y la contraseña." }, { status: 400 });
   }

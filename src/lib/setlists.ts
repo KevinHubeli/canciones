@@ -1,6 +1,6 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { setlists } from "@/db/schema";
+import { setlists, type SetlistRow } from "@/db/schema";
 import type { SongSummary } from "@/lib/types";
 import { sanitizeDividers, type SetlistDivider } from "@/lib/dividers";
 import { readTranspose } from "@/lib/setlistData";
@@ -123,6 +123,17 @@ export async function createSetlist(input: {
   return toSummary(row);
 }
 
+/** La fila tal cual está guardada (sin resolver canciones), para validar un cambio antes de aplicarlo. */
+export async function getSetlistRow(id: string): Promise<SetlistRow | null> {
+  const [row] = await getDb().select().from(setlists).where(eq(setlists.id, id));
+  return row ?? null;
+}
+
+/**
+ * Con `expectedMs` el cambio solo se aplica si el power sigue con ese updatedAt
+ * (al milisegundo: Postgres guarda microsegundos y JS no), en la misma
+ * sentencia. Devuelve null si no existe o si cambió mientras tanto.
+ */
 export async function updateSetlist(
   id: string,
   input: Partial<{
@@ -132,33 +143,63 @@ export async function updateSetlist(
     dividers: SetlistDivider[];
     serviceDate: string | null;
     notes: string | null;
-  }>
+  }>,
+  opts: { expectedMs?: number } = {}
 ): Promise<SetlistSummary | null> {
+  const conditions = [eq(setlists.id, id)];
+  if (opts.expectedMs !== undefined) {
+    conditions.push(
+      sql`date_trunc('milliseconds', ${setlists.updatedAt}) = ${new Date(opts.expectedMs).toISOString()}::timestamptz`
+    );
+  }
   const [row] = await getDb()
     .update(setlists)
     .set({ ...input, updatedAt: sql`now()` })
-    .where(eq(setlists.id, id))
+    .where(and(...conditions))
     .returning(summaryColumns);
   return row ? toSummary(row) : null;
 }
 
-export async function deleteSetlist(id: string): Promise<boolean> {
-  const [row] = await getDb().delete(setlists).where(eq(setlists.id, id)).returning();
-  return Boolean(row);
+/** Borra el power y devuelve su título (para el registro), o null si no existía. */
+export async function deleteSetlist(id: string): Promise<string | null> {
+  const [row] = await getDb()
+    .delete(setlists)
+    .where(eq(setlists.id, id))
+    .returning({ title: setlists.title });
+  return row ? row.title : null;
 }
 
 export type RecentlyUsedSong = SongSummary & { lastUsedIn: string; lastUsedAt: string };
 
+/**
+ * Cuándo se usó un power: la fecha del culto si la tiene (a mediodía UTC, para
+ * que no caiga en el día de al lado según la zona horaria) y si no, cuándo se
+ * editó por última vez. Editar un power viejo no lo vuelve "el más reciente".
+ */
+const USED_AT_SQL = sql`COALESCE(${setlists.serviceDate}::timestamptz + interval '12 hours', ${setlists.updatedAt})`;
+
+function usedAt(row: { serviceDate: string | null; updatedAt: Date }): Date {
+  return row.serviceDate ? new Date(`${row.serviceDate}T12:00:00Z`) : row.updatedAt;
+}
+
 /** Canciones de los últimos powers armados, para no repetir siempre las mismas. */
 export async function getRecentlyUsedSongs(limit = 20): Promise<RecentlyUsedSong[]> {
-  const db = getDb();
-  const recentSetlists = await db.select().from(setlists).orderBy(desc(setlists.updatedAt)).limit(10);
+  const recentSetlists = await getDb()
+    .select({
+      title: setlists.title,
+      songIds: setlists.songIds,
+      serviceDate: setlists.serviceDate,
+      updatedAt: setlists.updatedAt,
+    })
+    .from(setlists)
+    .orderBy(desc(USED_AT_SQL), desc(setlists.updatedAt))
+    .limit(10);
 
-  const lastUse = new Map<string, { setlistTitle: string; updatedAt: Date }>();
+  const lastUse = new Map<string, { setlistTitle: string; usedAt: Date }>();
   for (const row of recentSetlists) {
     for (const songId of row.songIds) {
       if (!lastUse.has(songId)) {
-        lastUse.set(songId, { setlistTitle: row.title, updatedAt: row.updatedAt });
+        lastUse.set(songId, { setlistTitle: row.title, usedAt: usedAt(row) });
       }
     }
   }
@@ -169,7 +210,7 @@ export async function getRecentlyUsedSongs(limit = 20): Promise<RecentlyUsedSong
   return songRows
     .map((s) => {
       const meta = lastUse.get(s.id)!;
-      return { ...s, lastUsedIn: meta.setlistTitle, lastUsedAt: meta.updatedAt.toISOString() };
+      return { ...s, lastUsedIn: meta.setlistTitle, lastUsedAt: meta.usedAt.toISOString() };
     })
     .sort((a, b) => new Date(b.lastUsedAt).getTime() - new Date(a.lastUsedAt).getTime())
     .slice(0, limit);
@@ -183,7 +224,16 @@ export type LastTone = { semitones: number; setlistTitle: string };
  * mismo tono). `excludeId` deja afuera el power que se está editando.
  */
 export async function getLastTones(excludeId?: string): Promise<Record<string, LastTone>> {
-  const rows = await getDb().select().from(setlists).orderBy(desc(setlists.updatedAt)).limit(30);
+  const rows = await getDb()
+    .select({
+      id: setlists.id,
+      title: setlists.title,
+      songIds: setlists.songIds,
+      transpose: setlists.transpose,
+    })
+    .from(setlists)
+    .orderBy(desc(USED_AT_SQL), desc(setlists.updatedAt))
+    .limit(30);
   const result: Record<string, LastTone> = {};
   for (const row of rows) {
     if (row.id === excludeId) continue;

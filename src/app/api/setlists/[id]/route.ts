@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
-import { isUuid, parseNotes, parseServiceDate } from "@/lib/validation";
-import { deleteSetlist, getSetlist, updateSetlist } from "@/lib/setlists";
+import { getAuthenticatedSession } from "@/lib/session";
+import {
+  SETLIST_MAX_DIVIDERS,
+  isUuid,
+  parseNotes,
+  parseServiceDate,
+  parseSetlistTitle,
+  parseSongIds,
+  parseTranspose,
+  sameTranspose,
+} from "@/lib/validation";
+import { deleteSetlist, getSetlist, getSetlistRow, updateSetlist } from "@/lib/setlists";
 import { logAudit } from "@/lib/audit";
 import { sanitizeDividers, type SetlistDivider } from "@/lib/dividers";
+import { readTranspose } from "@/lib/setlistData";
+import { INVALID_REQUEST, isStale, parseExpectedUpdatedAt, readJsonObject } from "@/lib/http";
 
 export async function GET(
   _request: NextRequest,
@@ -27,11 +38,15 @@ export async function GET(
   }
 }
 
+const CONFLICT_MESSAGE =
+  "Otra persona modificó este power mientras lo editabas. Revisá los cambios antes de guardar.";
+
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await requireAdmin())) {
+  const session = await getAuthenticatedSession();
+  if (!session) {
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
   const { id } = await params;
@@ -39,18 +54,12 @@ export async function PATCH(
     return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
   }
 
-  let body: {
-    title?: unknown;
-    songIds?: unknown;
-    transpose?: unknown;
-    dividers?: unknown;
-    serviceDate?: unknown;
-    notes?: unknown;
-  };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
+
+  const expectedMs = parseExpectedUpdatedAt(body.expectedUpdatedAt);
+  if (expectedMs === null) {
+    return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
   }
 
   const update: Partial<{
@@ -61,23 +70,32 @@ export async function PATCH(
     serviceDate: string | null;
     notes: string | null;
   }> = {};
-  if (typeof body.title === "string" && body.title.trim()) update.title = body.title.trim();
-  if (Array.isArray(body.songIds)) {
-    update.songIds = [
-      ...new Set(
-        body.songIds.filter((sid): sid is string => isUuid(sid))
-      ),
-    ];
-  }
-  if (Array.isArray(body.dividers)) {
-    update.dividers = sanitizeDividers(body.dividers, update.songIds?.length ?? Infinity);
-  }
-  if (body.transpose && typeof body.transpose === "object") {
-    const out: Record<string, number> = {};
-    for (const [key, value] of Object.entries(body.transpose as Record<string, unknown>)) {
-      if (typeof value === "number" && Number.isFinite(value)) out[key] = Math.round(value);
+  if (body.title !== undefined) {
+    // Un nombre explícitamente vacío es un error, no "no tocar el nombre".
+    const title = parseSetlistTitle(body.title);
+    if (!title.ok) {
+      const error = typeof body.title === "string" && !body.title.trim()
+        ? "El nombre del power no puede estar vacío."
+        : title.error;
+      return NextResponse.json({ error }, { status: 400 });
     }
-    update.transpose = out;
+    update.title = title.value;
+  }
+  if (body.songIds !== undefined) {
+    const songIds = parseSongIds(body.songIds);
+    if (!songIds.ok) return NextResponse.json({ error: songIds.error }, { status: 400 });
+    update.songIds = songIds.value;
+  }
+  if (Array.isArray(body.dividers) && body.dividers.length > SETLIST_MAX_DIVIDERS) {
+    return NextResponse.json(
+      { error: `Un power puede tener hasta ${SETLIST_MAX_DIVIDERS} divisores.` },
+      { status: 400 }
+    );
+  }
+  if (body.transpose !== undefined && body.transpose !== null) {
+    if (typeof body.transpose !== "object" || Array.isArray(body.transpose)) {
+      return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
+    }
   }
   if (body.serviceDate !== undefined) {
     const serviceDate = parseServiceDate(body.serviceDate);
@@ -90,12 +108,62 @@ export async function PATCH(
     update.notes = notes.value;
   }
 
+  const hasTranspose = body.transpose !== undefined && body.transpose !== null;
+  const hasDividers = Array.isArray(body.dividers);
+  if (Object.keys(update).length === 0 && !hasTranspose && !hasDividers) {
+    return NextResponse.json({ error: "No hay cambios para guardar." }, { status: 400 });
+  }
+
   try {
-    const setlist = await updateSetlist(id, update);
-    if (!setlist) {
+    const stored = await getSetlistRow(id);
+    if (!stored) {
       return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
     }
-    await logAudit({ action: "update", entity: "setlist", entityId: setlist.id, title: setlist.title });
+
+    const force = body.force === true;
+    if (isStale(expectedMs, stored.updatedAt, force)) {
+      const current = await getSetlist(id);
+      if (!current) {
+        return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
+      }
+      return NextResponse.json({ error: CONFLICT_MESSAGE, conflict: true, current }, { status: 409 });
+    }
+
+    // Lo que valen las canciones y los divisores una vez aplicado el cambio.
+    const finalSongIds = update.songIds ?? stored.songIds;
+    if (hasDividers) {
+      update.dividers = sanitizeDividers(body.dividers, finalSongIds.length);
+    } else if (update.songIds) {
+      // Si la lista se achicó, los divisores guardados no pueden quedar más allá del final.
+      const kept = sanitizeDividers(stored.dividers, finalSongIds.length);
+      if (JSON.stringify(kept) !== JSON.stringify(stored.dividers)) update.dividers = kept;
+    }
+    // Los tonos solo valen para canciones que están en el power: los de las que
+    // se sacaron no quedan guardados para siempre.
+    if (hasTranspose) {
+      update.transpose = parseTranspose(body.transpose, finalSongIds);
+    } else if (update.songIds) {
+      const stale = readTranspose(stored.transpose);
+      const pruned = parseTranspose(stale, finalSongIds);
+      if (!sameTranspose(stale, pruned)) update.transpose = pruned;
+    }
+
+    const setlist = await updateSetlist(id, update, { expectedMs: force ? undefined : expectedMs });
+    if (!setlist) {
+      // O alguien lo cambió justo ahora (conflicto) o ya no existe.
+      const current = await getSetlist(id);
+      if (!current) {
+        return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
+      }
+      return NextResponse.json({ error: CONFLICT_MESSAGE, conflict: true, current }, { status: 409 });
+    }
+    await logAudit({
+      action: "update",
+      entity: "setlist",
+      entityId: setlist.id,
+      title: setlist.title,
+      username: session.username,
+    });
     return NextResponse.json({ setlist });
   } catch (err) {
     console.error("PATCH /api/setlists/[id] failed:", err);
@@ -107,7 +175,8 @@ export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await requireAdmin())) {
+  const session = await getAuthenticatedSession();
+  if (!session) {
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
   const { id } = await params;
@@ -115,12 +184,17 @@ export async function DELETE(
     return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
   }
   try {
-    const existing = await getSetlist(id);
-    const deleted = await deleteSetlist(id);
-    if (!deleted) {
+    const title = await deleteSetlist(id);
+    if (title === null) {
       return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
     }
-    await logAudit({ action: "delete", entity: "setlist", entityId: id, title: existing?.title ?? "(sin título)" });
+    await logAudit({
+      action: "delete",
+      entity: "setlist",
+      entityId: id,
+      title,
+      username: session.username,
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("DELETE /api/setlists/[id] failed:", err);

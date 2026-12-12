@@ -180,6 +180,10 @@ export default function SongViewer({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(container);
+    // También la regla de medir: si la fuente monoespaciada termina de cargar después
+    // del primer cálculo, cambia su ancho y hay que recalcular el corte de líneas
+    // (si no, líneas largas quedaban cortadas a la derecha con la fuente de reemplazo).
+    if (measureRef.current) observer.observe(measureRef.current);
     return () => observer.disconnect();
   }, [fontSizePx, readingChars]);
 
@@ -327,7 +331,7 @@ export default function SongViewer({
 
       <div
         ref={scrollRef}
-        className={`min-h-0 flex-1 px-5 pb-32 font-mono ${
+        className={`min-h-0 flex-1 overscroll-contain px-5 pb-32 font-mono ${
           isWide ? "overflow-x-auto overflow-y-hidden" : "overflow-y-auto overflow-x-hidden"
         }`}
         style={{

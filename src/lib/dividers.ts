@@ -6,6 +6,9 @@ export const DIVIDER_NAMES = [
   "FINAL",
 ] as const;
 
+/** Tope de divisores por power: un cliente raro no puede guardar miles de filas de basura. */
+export const MAX_DIVIDERS = 100;
+
 export type DividerName = (typeof DIVIDER_NAMES)[number];
 
 /**
@@ -30,6 +33,7 @@ export function sanitizeDividers(input: unknown, songCount: number): SetlistDivi
   if (!Array.isArray(input)) return [];
   const out: SetlistDivider[] = [];
   for (const item of input) {
+    if (out.length >= MAX_DIVIDERS) break;
     if (!item || typeof item !== "object") continue;
     const { name, position } = item as { name?: unknown; position?: unknown };
     if (!DIVIDER_NAMES.includes(name as DividerName)) continue;

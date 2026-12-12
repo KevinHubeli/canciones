@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/session";
 import { importFromUrl } from "@/lib/importers";
 import { ImportError, type ImportedSong } from "@/lib/importers/shared";
-import { findSongWithSameTitle } from "@/lib/songs";
+import { findTitleIn, listActiveTitles, type TitleEntry } from "@/lib/songs";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 
 export const maxDuration = 60;
 
@@ -28,12 +29,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
 
-  let body: { urls?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
 
   if (!Array.isArray(body.urls) || body.urls.length === 0) {
     return NextResponse.json({ error: "Faltan las URLs a importar." }, { status: 400 });
@@ -50,6 +47,14 @@ export async function POST(request: NextRequest) {
 
   const urls = (body.urls as string[]).map((u) => u.trim()).filter(Boolean);
   const results: BatchResult[] = [];
+  // Los títulos existentes se cargan una sola vez (no una consulta por URL). Si
+  // falla, el aviso de duplicados es un extra y se omite.
+  let titles: TitleEntry[] | null = null;
+  try {
+    titles = await listActiveTitles();
+  } catch (err) {
+    console.error("POST /api/songs/import/batch: no se pudieron cargar los títulos:", err);
+  }
   for (let i = 0; i < urls.length; i++) {
     const url = urls[i];
     if (urls.indexOf(url) !== i) {
@@ -58,12 +63,7 @@ export async function POST(request: NextRequest) {
     }
     try {
       const song = await importFromUrl(url);
-      let duplicateOf: { id: string; title: string } | undefined;
-      try {
-        duplicateOf = (await findSongWithSameTitle(song.title)) ?? undefined;
-      } catch {
-        // El aviso de duplicados es un extra: si falla igual se devuelve la canción.
-      }
+      const duplicateOf = (titles && findTitleIn(titles, song.title)) || undefined;
       results.push({ url, ok: true, song, duplicateOf });
     } catch (err) {
       if (!(err instanceof ImportError)) console.error("POST /api/songs/import/batch failed:", err);

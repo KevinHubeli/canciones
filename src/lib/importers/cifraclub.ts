@@ -65,7 +65,7 @@ function extractTitleArtist(
         title = data.name;
       }
       const types = Array.isArray(data["@type"]) ? data["@type"] : [data["@type"]];
-      if (types.includes("MusicRecording") && data.byArtist?.name) {
+      if (types.includes("MusicRecording") && typeof data.byArtist?.name === "string") {
         artist = data.byArtist.name;
       }
     } catch {

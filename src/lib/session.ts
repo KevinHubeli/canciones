@@ -249,3 +249,70 @@ export async function isOwner(): Promise<boolean> {
 export async function requireAdmin(): Promise<boolean> {
   return (await getAuthenticatedSession()) !== null;
 }
+
+// ---------------------------------------------------------------------------
+// Cookie de "dispositivo conocido"
+// ---------------------------------------------------------------------------
+//
+// Se entrega al iniciar sesión bien. NO es una credencial ni abre ninguna
+// sesión: solo le dice al límite de intentos de login que este navegador ya
+// entró antes como ese usuario, para que quien ataca a un usuario (mandando
+// contraseñas malas desde otras IPs hasta llenar su tope) no pueda dejarlo
+// afuera también a él en su propio celular. Va firmada con otro prefijo que el
+// token de sesión, así que no es intercambiable con aquel.
+
+export const DEVICE_COOKIE = "cancionero_device";
+const DEVICE_DURATION_MS = 180 * 24 * 60 * 60 * 1000; // 180 días
+
+export const deviceCookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  path: "/",
+  maxAge: DEVICE_DURATION_MS / 1000,
+};
+
+export async function createDeviceToken(
+  username: string,
+  opts: { now?: number } = {}
+): Promise<string> {
+  const payload = { d: 1, u: username.trim().toLowerCase(), exp: (opts.now ?? Date.now()) + DEVICE_DURATION_MS };
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    await importKey(),
+    new TextEncoder().encode(`device:${payloadB64}`)
+  );
+  return `${payloadB64}.${toBase64Url(sig)}`;
+}
+
+/** ¿Es un token de dispositivo válido (firma y vencimiento) de este usuario? Nunca tira error. */
+export async function verifyDeviceToken(
+  token: string | undefined | null,
+  username: string,
+  opts: { now?: number } = {}
+): Promise<boolean> {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  try {
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      await importKey(),
+      fromBase64Url(parts[1]),
+      new TextEncoder().encode(`device:${parts[0]}`)
+    );
+    if (!valid) return false;
+    const p: unknown = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[0])));
+    if (typeof p !== "object" || p === null) return false;
+    const o = p as Record<string, unknown>;
+    return (
+      o.d === 1 &&
+      typeof o.exp === "number" &&
+      (opts.now ?? Date.now()) <= o.exp &&
+      o.u === username.trim().toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}

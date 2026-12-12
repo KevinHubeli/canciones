@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { CalendarDays, Download, Eye, Play } from "lucide-react";
 import { getSetlist } from "@/lib/setlists";
+import { UUID_RE } from "@/lib/validation";
 import { displayChord } from "@/lib/chords";
 import { mergeEntries } from "@/lib/dividers";
 import {
@@ -16,7 +17,9 @@ import {
 import PrecachePower from "@/components/PrecachePower";
 
 // generateMetadata y la página piden el mismo power: con cache() se lee una sola vez por pedido.
-const loadSetlist = cache((id: string) => getSetlist(id).catch(() => null));
+// Un error de la base NO se disfraza de "no existe": sube al error.tsx (y el service worker, al
+// ver un 500, conserva la copia guardada en vez de reemplazarla por un 404).
+const loadSetlist = cache((id: string) => getSetlist(id));
 
 export async function generateMetadata({
   params,
@@ -24,7 +27,9 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const setlist = await loadSetlist(id);
+  if (!UUID_RE.test(id)) return { title: "Power no encontrado" };
+  const setlist = await loadSetlist(id).catch(() => undefined);
+  if (setlist === undefined) return { title: "Power" };
   if (!setlist) return { title: "Power no encontrado" };
   const description = powerDescription(setlist.songs.length, setlist.serviceDate);
   return {
@@ -40,6 +45,7 @@ export default async function PublicPowerPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  if (!UUID_RE.test(id)) notFound();
   const setlist = await loadSetlist(id);
   if (!setlist) notFound();
 
@@ -55,8 +61,8 @@ export default async function PublicPowerPage({
 
   return (
     <main className="flex flex-1 flex-col pt-12">
-      <div className="mb-6 flex items-center justify-between px-5">
-        <div>
+      <div className="mb-6 flex items-center justify-between gap-3 px-5">
+        <div className="min-w-0">
           <span className="text-xs uppercase tracking-[0.3em] text-lilac-light">Power</span>
           <h1 className="font-display text-2xl text-mist">{setlist.title}</h1>
           {serviceDate && (
@@ -71,7 +77,7 @@ export default async function PublicPowerPage({
             <Link
               href={`/powers/${setlist.id}/vista-previa`}
               aria-label="Vista previa del PowerPoint"
-              className="flex h-10 items-center gap-1.5 rounded-full bg-plum px-3.5 text-sm text-mist"
+              className="flex h-11 items-center gap-1.5 rounded-full bg-plum px-3.5 text-sm text-mist"
             >
               <Eye size={16} />
               Vista previa
@@ -79,7 +85,7 @@ export default async function PublicPowerPage({
             <a
               href={`/api/setlists/${setlist.id}/export-pptx`}
               aria-label="Exportar a PowerPoint"
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-plum text-mist"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-plum text-mist"
             >
               <Download size={18} />
             </a>

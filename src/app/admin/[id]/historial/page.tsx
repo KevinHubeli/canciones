@@ -15,7 +15,8 @@ export default async function HistorialCancionPage({
   const { id } = await params;
   if (!UUID_RE.test(id)) notFound();
   // Si la canción ya no existe (o está en la papelera) igual se pueden ver sus versiones guardadas.
-  const song = await getSong(id).catch(() => null);
+  // Si la base falla, el error se muestra (error.tsx): no se hace pasar por una canción borrada.
+  const song = await getSong(id);
 
   return (
     <main className="flex flex-1 flex-col pt-12">

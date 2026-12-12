@@ -25,6 +25,10 @@ export default function AccountForm({ isOwner }: { isOwner: boolean }) {
   }
 
   async function handleSubmit(e: React.FormEvent) {
+    if (saving) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     setError(null);
     setDone(false);
@@ -41,7 +45,11 @@ export default function AccountForm({ isOwner }: { isOwner: boolean }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error ?? "No se pudo cambiar la contraseña.");
+        setError(
+          res.status === 401
+            ? "Se venció la sesión. Entrá de nuevo y probá otra vez."
+            : (data.error ?? "No se pudo cambiar la contraseña.")
+        );
         return;
       }
       setDone(true);
@@ -49,7 +57,7 @@ export default function AccountForm({ isOwner }: { isOwner: boolean }) {
       setNext("");
       setRepeat("");
     } catch {
-      setError("No se pudo cambiar la contraseña.");
+      setError("No pudimos conectarnos. Revisá tu conexión y probá de nuevo.");
     } finally {
       setSaving(false);
     }
@@ -65,6 +73,7 @@ export default function AccountForm({ isOwner }: { isOwner: boolean }) {
         value={current}
         onChange={(e) => setCurrent(e.target.value)}
         type="password"
+        aria-label="Contraseña actual"
         placeholder="Contraseña actual"
         autoComplete="current-password"
         className={inputClass}
@@ -73,6 +82,7 @@ export default function AccountForm({ isOwner }: { isOwner: boolean }) {
         value={next}
         onChange={(e) => setNext(e.target.value)}
         type="password"
+        aria-label="Contraseña nueva"
         placeholder="Contraseña nueva (mínimo 8, nada obvio como 12345678)"
         autoComplete="new-password"
         className={inputClass}
@@ -81,6 +91,7 @@ export default function AccountForm({ isOwner }: { isOwner: boolean }) {
         value={repeat}
         onChange={(e) => setRepeat(e.target.value)}
         type="password"
+        aria-label="Repetí la contraseña nueva"
         placeholder="Repetí la contraseña nueva"
         autoComplete="new-password"
         className={inputClass}

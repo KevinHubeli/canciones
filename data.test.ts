@@ -2,7 +2,16 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { CHORD_PATTERN, NO_CHORDS_SQL } from "./src/lib/songs";
 import { removeSongsFromSetlistData } from "./src/lib/setlistData";
 import { parseBackup } from "./src/lib/backup";
+import { asPlainObject, isStale, parseExpectedUpdatedAt, readJsonObject, readOptionalJsonObject } from "./src/lib/http";
+import { findTitleIn } from "./src/lib/songs";
 import {
+  SETLIST_MAX_SONGS,
+  SONG_BODY_MAX,
+  checkSongTextLengths,
+  parseSetlistTitle,
+  parseSongIds,
+  parseTranspose,
+  sameTranspose,
   isUuid,
   isValidDateString,
   parseBpm,
@@ -179,14 +188,96 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   check("respaldo: deletedAt válido", parseBackup({ ...base(), songs: [{ ...song(id1), deletedAt: ts }] }).ok);
   check("respaldo: tags no texto", !parseBackup({ ...base(), songs: [{ ...song(id1), tags: [1] }] }).ok);
   check("respaldo: power con id de canción inválido", !parseBackup({ ...base(), setlists: [{ ...setlist, songIds: ["x"] }] }).ok);
-  check("respaldo: power con canciones repetidas", !parseBackup({ ...base(), setlists: [{ ...setlist, songIds: [id1, id1] }] }).ok);
-  check("respaldo: divisor fuera de rango", !parseBackup({ ...base(), setlists: [{ ...setlist, dividers: [{ name: "ALABANZA", position: 9 }] }] }).ok);
-  check("respaldo: divisor con nombre raro", !parseBackup({ ...base(), setlists: [{ ...setlist, dividers: [{ name: "XXX", position: 0 }] }] }).ok);
-  check("respaldo: tono no entero", !parseBackup({ ...base(), setlists: [{ ...setlist, transpose: { [id1]: 1.5 } }] }).ok);
+  // Datos que la app llegó a guardar así: se sanean en vez de rechazar todo el respaldo.
+  const lax = parseBackup({
+    ...base(),
+    setlists: [{
+      ...setlist,
+      songIds: [id1, id1],
+      transpose: { [id1]: 1.5, "no-uuid": 3 },
+      dividers: [{ name: "ALABANZA", position: 9 }, { name: "XXX", position: 0 }],
+    }],
+  });
+  check("respaldo: power con datos sucios se acepta", lax.ok);
+  if (lax.ok) {
+    const p = lax.value.setlists[0];
+    check("respaldo: canciones repetidas se unifican", p.songIds.length === 1 && p.songIds[0] === id1);
+    check("respaldo: tono se redondea y se descartan claves raras", JSON.stringify(p.transpose) === JSON.stringify({ [id1]: 2 }));
+    check("respaldo: divisor se acota y el de nombre raro se descarta", JSON.stringify(p.dividers) === JSON.stringify([{ name: "ALABANZA", position: 1 }]));
+  }
   check("respaldo: fecha de culto inválida", !parseBackup({ ...base(), setlists: [{ ...setlist, serviceDate: "2026-02-30" }] }).ok);
-  check("respaldo: versión con motivo raro", !parseBackup({ ...base(), versions: [{ ...version, reason: "hack" }] }).ok);
+  check("respaldo: versión con motivo nuevo se acepta", parseBackup({ ...base(), versions: [{ ...version, reason: "otro" }] }).ok);
+  check("respaldo: versión con motivo larguísimo", !parseBackup({ ...base(), versions: [{ ...version, reason: "x".repeat(200) }] }).ok);
   check("respaldo: versión con songId inválido", !parseBackup({ ...base(), versions: [{ ...version, songId: "z" }] }).ok);
 }
 
-console.log(`\nRESULTADO: ${passed} OK, ${failures} FAIL`);
-if (failures > 0) process.exit(1);
+// ---- Cuerpos JSON que no son objetos ----
+async function jsonBodies() {
+  const req = (raw: string) => ({ json: async () => JSON.parse(raw), text: async () => raw });
+  check("readJsonObject: objeto", same(await readJsonObject(req('{"a":1}')), { a: 1 }));
+  check("readJsonObject: null => null", (await readJsonObject(req("null"))) === null);
+  check("readJsonObject: array => null", (await readJsonObject(req("[1]"))) === null);
+  check("readJsonObject: número => null", (await readJsonObject(req("5"))) === null);
+  check("readJsonObject: texto => null", (await readJsonObject(req('"x"'))) === null);
+  check("readJsonObject: JSON roto => null", (await readJsonObject(req("{"))) === null);
+  check("readOptionalJsonObject: vacío => {}", same(await readOptionalJsonObject(req("  ")), {}));
+  check("readOptionalJsonObject: null => null", (await readOptionalJsonObject(req("null"))) === null);
+  check("asPlainObject: array y null", asPlainObject([]) === null && asPlainObject(null) === null);
+}
+
+// ---- Concurrencia optimista ----
+{
+  const iso = "2026-03-01T10:20:30.123Z";
+  const ms = new Date(iso).getTime();
+  check("expectedUpdatedAt: ausente => undefined", parseExpectedUpdatedAt(undefined) === undefined);
+  check("expectedUpdatedAt: ISO válido", parseExpectedUpdatedAt(iso) === ms);
+  check("expectedUpdatedAt: basura => null", parseExpectedUpdatedAt("ayer") === null && parseExpectedUpdatedAt(5) === null);
+  check("isStale: igual => no", !isStale(ms, new Date(iso), false));
+  check("isStale: distinto => sí", isStale(ms, new Date(ms + 1), false));
+  check("isStale: force => no", !isStale(ms, new Date(ms + 1), true));
+  check("isStale: sin expected => no", !isStale(undefined, new Date(ms + 1), false));
+}
+
+// ---- Límites y saneado de powers ----
+{
+  const id1 = "11111111-1111-4111-8111-111111111111";
+  const id2 = "22222222-2222-4222-8222-222222222222";
+  check("largo: título de 200 ok", checkSongTextLengths({ title: "a".repeat(200) }) === null);
+  check("largo: título de 201 falla", checkSongTextLengths({ title: "a".repeat(201) }) !== null);
+  check("largo: letra enorme falla", checkSongTextLengths({ body: "a".repeat(SONG_BODY_MAX + 1) }) !== null);
+  check("largo: tono de 13 falla", checkSongTextLengths({ originalKey: "C".repeat(13) }) !== null);
+  check("largo: no-texto se ignora", checkSongTextLengths({ title: 5, body: null }) === null);
+  check("power: título vacío", !parseSetlistTitle("  ").ok && !parseSetlistTitle(5).ok);
+  check("power: título largo", !parseSetlistTitle("x".repeat(201)).ok);
+  const t = parseSetlistTitle("  Domingo ");
+  check("power: título recortado", t.ok && t.value === "Domingo");
+
+  const ids = parseSongIds([id1, id1, "no-uuid", 5, id2]);
+  check("songIds: filtra y deduplica", ids.ok && same(ids.value, [id1, id2]));
+  check("songIds: no es lista => error", !parseSongIds("x").ok && !parseSongIds({}).ok);
+  const many = Array.from({ length: SETLIST_MAX_SONGS + 1 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+  check("songIds: más de 200 => error", !parseSongIds(many).ok);
+  check("songIds: justo 200 ok", parseSongIds(many.slice(0, SETLIST_MAX_SONGS)).ok);
+
+  const tr = parseTranspose({ [id1]: 3.6, [id2]: -40, "x": 2, [`${id1.slice(0, 35)}2`]: "1" });
+  check("transpose: redondea, acota y descarta claves no uuid", same(tr, { [id1]: 4, [id2]: -11 }), JSON.stringify(tr));
+  check("transpose: limita a las canciones del power", same(parseTranspose({ [id1]: 1, [id2]: 2 }, [id2]), { [id2]: 2 }));
+  check("transpose: no objeto => {}", same(parseTranspose(null), {}) && same(parseTranspose([1]), {}));
+  check("sameTranspose", sameTranspose({ a: 1 }, { a: 1 }) && !sameTranspose({ a: 1 }, { a: 2 }) && !sameTranspose({ a: 1 }, {}));
+}
+
+// ---- Duplicados por título con la lista ya cargada ----
+{
+  const titles = [
+    { id: "a", title: "Cuán Grande es Él" },
+    { id: "b", title: "Océanos" },
+  ];
+  check("findTitleIn: ignora tildes y mayúsculas", findTitleIn(titles, "oceanos")?.id === "b");
+  check("findTitleIn: excluye la propia", findTitleIn(titles, "Océanos", "b") === null);
+  check("findTitleIn: título vacío => null", findTitleIn(titles, "  ") === null);
+}
+
+jsonBodies().then(() => {
+  console.log(`\nRESULTADO: ${passed} OK, ${failures} FAIL`);
+  if (failures > 0) process.exit(1);
+});

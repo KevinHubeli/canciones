@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import { useRouter } from "next/navigation";
 import { CalendarDays, Check, Copy, Pencil, Plus, Share2, Trash2 } from "lucide-react";
 import type { SetlistSummary } from "@/lib/setlists";
@@ -23,13 +24,21 @@ function formatServiceDate(value: string | null | undefined): string | null {
 
 /** Cuando no se puede copiar solo (permisos del navegador), se muestra el link para copiarlo a mano. */
 function LinkDialog({ url, onClose }: { url: string; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Foco atrapado, Escape para cerrar y foco devuelto al botón de compartir.
+  useDialogA11y(dialogRef, onClose);
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-2xl bg-plum-deep p-5 shadow-2xl"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Copiá el link"
+        tabIndex={-1}
+        className="w-full max-w-sm rounded-2xl bg-plum-deep p-5 shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="font-display text-lg text-mist">Copiá el link</h2>
@@ -38,7 +47,8 @@ function LinkDialog({ url, onClose }: { url: string; onClose: () => void }) {
         </p>
         <input
           readOnly
-          autoFocus
+          data-autofocus
+          aria-label="Link del power"
           value={url}
           onFocus={(e) => e.currentTarget.select()}
           className="mt-3 w-full rounded-xl border border-plum bg-night/50 px-3 py-2 text-sm text-mist"
@@ -61,37 +71,82 @@ export default function SetlistList() {
   const [pendingDelete, setPendingDelete] = useState<SetlistSummary | null>(null);
   const [pendingUndo, setPendingUndo] = useState<SetlistSummary | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRef = useRef<SetlistSummary | null>(null);
+  const pendingRef = useRef<{ setlist: SetlistSummary; index: number } | null>(null);
   const [loadError, setLoadError] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const router = useRouter();
   const [copyingId, setCopyingId] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  // Si falló el borrado, el power vuelve a la lista y se avisa acá.
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [manualLink, setManualLink] = useState<string | null>(null);
   const latestLoad = useRef(0);
+  const mounted = useRef(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Copia el power (canciones, tonos y divisores) y abre la copia para editarla.
   async function handleCopy(id: string) {
+    if (copyingId !== null) return;
     setCopyingId(id);
-    setCopyError(false);
+    setCopyError(null);
     try {
       const res = await fetch(`/api/setlists/${id}/duplicate`, { method: "POST" });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.setlist?.id) {
+        setSessionExpired(res.status === 401);
+        setCopyError(
+          res.status === 401
+            ? "Se venció la sesión: no se pudo copiar el power."
+            : res.status === 404
+              ? "Ese power ya no existe."
+              : (data.error ?? "No se pudo copiar el power.")
+        );
+        setCopyingId(null);
+        return;
+      }
       router.push(`/admin/powers/${data.setlist.id}/editar`);
     } catch {
-      setCopyError(true);
+      setCopyError("No pudimos conectarnos: no se pudo copiar el power.");
       setCopyingId(null);
     }
   }
 
-  // Ver AdminSongList: el borrado pendiente se manda ya si se borra otro o se sale de la pantalla.
-  function flushPending() {
+  // Vuelve a poner un power en la lista donde estaba (sin pedir todo de nuevo).
+  function reinsert(setlist: SetlistSummary, index: number) {
+    setSetlists((prev) => {
+      if (!prev || prev.some((s) => s.id === setlist.id)) return prev;
+      const next = [...prev];
+      next.splice(Math.min(Math.max(0, index), next.length), 0, setlist);
+      return next;
+    });
+  }
+
+  // Ver AdminSongList: el borrado pendiente se manda ya si se borra otro, se sale de la
+  // pantalla o se cierra la pestaña. Si el servidor no lo borra, el power vuelve a la lista.
+  async function flushPending() {
     if (undoTimer.current) clearTimeout(undoTimer.current);
     undoTimer.current = null;
-    const setlist = pendingRef.current;
+    const entry = pendingRef.current;
     pendingRef.current = null;
-    if (setlist) {
-      fetch(`/api/setlists/${setlist.id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    if (!entry) return;
+    try {
+      const res = await fetch(`/api/setlists/${entry.setlist.id}`, { method: "DELETE", keepalive: true });
+      // 404: ya no estaba (lo borró otra persona): el resultado es el mismo.
+      if (res.ok || res.status === 404) return;
+      if (mounted.current) {
+        reinsert(entry.setlist, entry.index);
+        setSessionExpired(res.status === 401);
+        setDeleteError(
+          res.status === 401
+            ? `Se venció la sesión: "${entry.setlist.title}" no se eliminó.`
+            : `No se pudo eliminar "${entry.setlist.title}". Sigue en la lista.`
+        );
+      }
+    } catch {
+      if (mounted.current) {
+        reinsert(entry.setlist, entry.index);
+        setDeleteError(`No pudimos conectarnos: "${entry.setlist.title}" no se eliminó. Sigue en la lista.`);
+      }
     }
   }
 
@@ -111,7 +166,8 @@ export default function SetlistList() {
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(s.id);
-      setTimeout(() => setCopiedId((prev) => (prev === s.id ? null : prev)), 1800);
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopiedId((prev) => (prev === s.id ? null : prev)), 1800);
     } catch {
       setManualLink(url);
     }
@@ -121,15 +177,19 @@ export default function SetlistList() {
   function load() {
     const loadId = ++latestLoad.current;
     return fetch("/api/setlists")
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error())))
+      .then((res) =>
+        res.ok ? res.json() : Promise.reject(new Error(String(res.status)))
+      )
       .then((data) => {
         if (loadId !== latestLoad.current) return;
         setLoadError(false);
+        setSessionExpired(false);
         setSetlists(data.setlists ?? []);
       })
-      .catch(() => {
+      .catch((err) => {
         if (loadId !== latestLoad.current) return;
         setLoadError(true);
+        setSessionExpired(err instanceof Error && err.message === "401");
         setSetlists((prev) => prev ?? []);
       });
   }
@@ -139,20 +199,34 @@ export default function SetlistList() {
   }, []);
 
   useEffect(() => {
-    return () => flushPending();
+    mounted.current = true;
+    // Cerrar la pestaña dentro de los 5 segundos: el borrado pendiente se manda igual.
+    const onPageHide = () => {
+      void flushPending();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      mounted.current = false;
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      void flushPending();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function handleDelete() {
     if (!pendingDelete) return;
     const setlist = pendingDelete;
-    flushPending();
+    void flushPending();
+    setDeleteError(null);
+    const index = setlists?.findIndex((s) => s.id === setlist.id) ?? -1;
     setSetlists((prev) => prev?.filter((s) => s.id !== setlist.id) ?? null);
     setPendingDelete(null);
     setPendingUndo(setlist);
-    pendingRef.current = setlist;
+    pendingRef.current = { setlist, index };
 
     undoTimer.current = setTimeout(() => {
-      flushPending();
+      void flushPending();
       setPendingUndo((prev) => (prev?.id === setlist.id ? null : prev));
     }, UNDO_MS);
   }
@@ -160,9 +234,11 @@ export default function SetlistList() {
   function handleUndo() {
     if (undoTimer.current) clearTimeout(undoTimer.current);
     undoTimer.current = null;
+    const entry = pendingRef.current;
     pendingRef.current = null;
     setPendingUndo(null);
-    load();
+    // Vuelve a su lugar sin pedir la lista otra vez.
+    if (entry) reinsert(entry.setlist, entry.index);
   }
 
   return (
@@ -177,17 +253,44 @@ export default function SetlistList() {
         </Link>
       </div>
 
-      {copyError && (
-        <p className="mb-3 rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
-          No se pudo copiar el power.
+      {(copyError || deleteError) && (
+        <p role="alert" className="mb-3 rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
+          {copyError ?? deleteError}
+          {sessionExpired && (
+            <>
+              {" "}
+              <a href="/admin/login?next=%2Fadmin%2Fpowers" className="font-semibold underline">
+                Entrar de nuevo
+              </a>
+            </>
+          )}
         </p>
       )}
 
       {setlists === null && <Spinner label="Cargando powers..." />}
 
       {loadError && (
-        <p className="py-6 text-center text-sm text-lilac-light">
-          No pudimos cargar los powers. Revisá que sigas con la sesión iniciada.
+        <p role="alert" className="py-6 text-center text-sm text-lilac-light">
+          {sessionExpired
+            ? "Se venció la sesión. "
+            : "No pudimos cargar los powers. Revisá tu conexión. "}
+          {sessionExpired ? (
+            <a href="/admin/login?next=%2Fadmin%2Fpowers" className="font-semibold underline">
+              Entrar de nuevo
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setLoadError(false);
+                setSetlists(null);
+                void load();
+              }}
+              className="font-semibold underline"
+            >
+              Reintentar
+            </button>
+          )}
         </p>
       )}
 

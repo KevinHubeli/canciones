@@ -169,7 +169,7 @@ export default function FabMenu({
                   type="button"
                   onClick={() => onChangeCapo(suggestedCapo)}
                   disabled={suggestedCapo === capo}
-                  className="mt-2 w-full rounded-full bg-plum py-1.5 text-xs font-medium text-mist disabled:opacity-40"
+                  className="mt-2 min-h-11 w-full rounded-full bg-plum text-xs font-medium text-mist disabled:opacity-40"
                 >
                   {suggestedCapo === capo
                     ? "Es la cejilla sugerida"
@@ -371,7 +371,7 @@ function RoundButton({
       onClick={onClick}
       aria-label={label}
       disabled={disabled}
-      className="flex h-10 w-10 items-center justify-center rounded-full bg-plum text-mist active:scale-95 disabled:opacity-40 disabled:active:scale-100"
+      className="flex h-11 w-11 items-center justify-center rounded-full bg-plum text-mist active:scale-95 disabled:opacity-40 disabled:active:scale-100"
     >
       {children}
     </button>
@@ -396,7 +396,7 @@ function Panel({
             type="button"
             onClick={onClose}
             aria-label={`Cerrar panel: ${title}`}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-lg leading-none text-lilac-light"
+            className="-my-2 flex h-11 w-11 items-center justify-center rounded-full text-lg leading-none text-lilac-light"
           >
             <span aria-hidden>×</span>
           </button>

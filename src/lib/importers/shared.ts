@@ -47,7 +47,8 @@ export function extractLines(
 
   const walk = (node: AnyNode) => {
     if (node.type === "text") {
-      let remaining = "data" in node ? (node.data as string) : "";
+      // Los saltos \r\n de la página dejarían un "\r" pegado al final de cada línea.
+      let remaining = "data" in node ? (node.data as string).replace(/\r\n?/g, "\n") : "";
       while (remaining.includes("\n")) {
         const idx = remaining.indexOf("\n");
         curText += remaining.slice(0, idx);
@@ -306,11 +307,25 @@ async function readLimited(res: Response, maxBytes: number): Promise<Uint8Array>
 }
 
 function decodeBody(bytes: Uint8Array, contentType: string): string {
-  const charset = contentType.match(/charset=["']?([\w-]+)/i)?.[1] ?? "utf-8";
+  // 1) charset del header; 2) <meta charset> / http-equiv dentro del HTML
+  // (LaCuerda sirve latin-1 y a veces solo lo declara ahí); 3) UTF-8 estricto.
+  let charset = contentType.match(/charset=["']?([\w.:-]+)/i)?.[1];
+  if (!charset) {
+    const head = new TextDecoder("latin1").decode(bytes.subarray(0, 4096));
+    charset = head.match(/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i)?.[1];
+  }
+  if (charset) {
+    try {
+      return new TextDecoder(charset).decode(bytes);
+    } catch {
+      // charset desconocido: se cae al intento en UTF-8.
+    }
+  }
   try {
-    return new TextDecoder(charset).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return new TextDecoder("utf-8").decode(bytes);
+    // No es UTF-8 válido y nadie declaró el charset: casi seguro latin-1.
+    return new TextDecoder("windows-1252").decode(bytes);
   }
 }
 

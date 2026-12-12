@@ -8,6 +8,9 @@ import type { NextRequest } from "next/server";
 export const WINDOW_MS = 10 * 60 * 1000; // 10 minutos
 export const MAX_IP_ATTEMPTS = 5;
 export const MAX_USER_ATTEMPTS = 8;
+// Tope por usuario para un navegador que ya entró antes como ese usuario (cookie
+// de dispositivo conocido). Ver el comentario de `check`.
+export const TRUSTED_USER_FACTOR = 4;
 // Cuántos intentos se leen como máximo por clave: alcanza para saber cuándo se levanta el bloqueo.
 const MAX_ROWS = 50;
 const PRUNE_PROBABILITY = 0.1;
@@ -219,15 +222,31 @@ export function createLoginLimiter(store: AttemptStore, options: LimiterOptions 
     /**
      * ¿Esta IP o este usuario ya gastaron sus intentos? `username` puede ser
      * null si no vino, e `ip` puede ser null para limitar solo por usuario.
+     *
+     * Compromiso del tope por usuario: cuenta todos los fallos sin importar la
+     * IP, que es lo que frena a un ataque distribuido contra una cuenta, pero
+     * también deja que cualquiera que sepa el nombre la bloquee para todos con
+     * 8 contraseñas malas. NO se levanta el tope para quien tenga la contraseña
+     * (verificarla estando bloqueado le daría a un botnet intentos ilimitados,
+     * limitado solo por IP). En cambio, `trustedDevice` (cookie firmada de un
+     * navegador que ya inició sesión bien como ese usuario) sube el tope por
+     * usuario a `maxUser * 4`: el dueño sigue pudiendo entrar desde su celular
+     * durante un ataque, y quien no tiene esa cookie queda igual de limitado
+     * que antes. El tope por IP es el mismo para todos.
      */
-    async check(ip: string | null, username: string | null): Promise<LimitCheck> {
+    async check(
+      ip: string | null,
+      username: string | null,
+      opts: { trustedDevice?: boolean } = {}
+    ): Promise<LimitCheck> {
+      const userCap = opts.trustedDevice ? maxUser * TRUSTED_USER_FACTOR : maxUser;
       const since = now() - windowMs;
       const [ipTimes, userTimes] = await Promise.all([
         ip ? store.recent(ipKey(ip), since) : Promise.resolve([] as number[]),
         username ? store.recent(userKey(username), since) : Promise.resolve([] as number[]),
       ]);
-      const wait = Math.max(retryAfterMs(ipTimes, maxIp), retryAfterMs(userTimes, maxUser));
-      const limited = ipTimes.length >= maxIp || userTimes.length >= maxUser;
+      const wait = Math.max(retryAfterMs(ipTimes, maxIp), retryAfterMs(userTimes, userCap));
+      const limited = ipTimes.length >= maxIp || userTimes.length >= userCap;
       return { limited, retryAfterSeconds: limited ? Math.max(1, Math.ceil(wait / 1000)) : 0 };
     },
 

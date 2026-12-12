@@ -283,5 +283,31 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   check("título larguísimo se acota", pptxFileNames("a".repeat(500)).ascii.length <= 105);
 }
 
+// ---- texto entre corchetes que NO es un acorde: no se transpone ni se cambia de notación ----
+{
+  for (const tag of ["Coro", "Bridge", "Final", "Acústico", "Fade", "Estrofa", "Solo", "Lamento", "x2", "Intro", "Dobla"]) {
+    check(`[${tag}]: transposeChord no lo toca`, transposeChord(tag, 3) === tag && transposeChord(tag, -5, true) === tag, transposeChord(tag, 3));
+    check(`[${tag}]: displayChord (inglés y latino) no lo toca`, displayChord(tag, 2, "en", "G") === tag && displayChord(tag, 2, "latin", "G") === tag, displayChord(tag, 2, "latin", "G"));
+  }
+  check("acordes con calidades siguen transponiendo", transposeChord("Amaj7", 2) === "Bmaj7" && transposeChord("Dsus4", 2) === "Esus4" && transposeChord("F#m7b5", 1) === "Gm7b5" && transposeChord("Cadd9", 2) === "Dadd9" && transposeChord("Bº7", 1) === "Cº7" && transposeChord("Em7(add9)", 2) === "F#m7(add9)");
+  check("slash con bajo sigue transponiendo", transposeChord("D/F#", 2) === "E/G#");
+  check("latino: Sib / Lam / SOL7 siguen funcionando", toEnglishNotation("Sib") === "Bb" && toEnglishNotation("Lam") === "Am" && toEnglishNotation("SOL7") === "G7" && toEnglishNotation("Fa#m") === "F#m");
+  check("latino: palabras que empiezan con una nota no se convierten", toEnglishNotation("Lamento") === "Lamento" && toEnglishNotation("Solo") === "Solo" && toEnglishNotation("Misericordia") === "Misericordia");
+  check("Fadd9 sigue siendo inglés", toEnglishNotation("Fadd9") === "Fadd9");
+  check("semitonos NaN/Infinity no rompen el acorde", transposeChord("Am", NaN) === "Am" && transposeChord("Am", Infinity) === "Am");
+  check("semitonos fraccionarios se redondean", transposeChord("C", 1.4) === "C#");
+  check("[ Am ] con espacios se lee como Am", same(parseSongLine("[ Am ]Hola").chords, [{ index: 0, chord: "Am" }]));
+}
+
+// ---- texto plano: CRLF, tabuladores y evidencia ----
+{
+  const crlf = normalizePlainChordLines("Am   G\r\nHola mundo\r\nOtra línea\r\n");
+  check("CRLF: sin \\r sobrante y acordes pegados a la letra", same(crlf, ["[Am]Hola [G]mundo", "Otra línea", ""]), JSON.stringify(crlf));
+  const tabs = normalizePlainChordLines("Am\tG\nHola mundo cruel");
+  check("tabulador cuenta como columnas de 8", same(tabs, ["[Am]Hola mun[G]do cruel"]), JSON.stringify(tabs));
+  check("'[Coro]' no es evidencia de acordes: 'A' suelto sobre letra queda como letra", same(normalizePlainChordLines("[Coro]\nA\nDios es bueno"), ["[Coro]", "A", "Dios es bueno"]), JSON.stringify(normalizePlainChordLines("[Coro]\nA\nDios es bueno")));
+  check("C7sus se reconoce en una línea de acordes", same(normalizePlainChordLines("C7sus G\nHola mundo"), ["[C7sus]Hola m[G]undo"]), JSON.stringify(normalizePlainChordLines("C7sus G\nHola mundo")));
+}
+
 console.log(`\nRESULTADO: ${passed} OK, ${failures} FAIL`);
 process.exit(failures > 0 ? 1 : 0);

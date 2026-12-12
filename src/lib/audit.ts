@@ -34,9 +34,11 @@ export async function logAudit(entry: {
   entity: AuditEntity;
   entityId?: string;
   title: string;
+  /** Quién lo hizo, si la ruta ya lo sabe (evita volver a verificar la cookie). */
+  username?: string;
 }): Promise<void> {
   try {
-    const username = (await getSessionUsername()) ?? "desconocido";
+    const username = entry.username ?? (await getSessionUsername()) ?? "desconocido";
     await getDb().insert(auditLog).values({
       username,
       action: entry.action,

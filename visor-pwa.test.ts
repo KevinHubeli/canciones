@@ -470,7 +470,26 @@ async function swTests() {
   }
 }
 
+// 4) precache: una respuesta que terminó en otra página (redirect) no se guarda ni cuenta como disponible.
+async function swExtraTests() {
+  const sw = makeSw(async (url) => {
+    const res = htmlResponse("<html>login</html>");
+    if (url.includes(ID2)) Object.defineProperty(res, "redirected", { value: true });
+    return res;
+  });
+  const sent: { ok: number; failed: number }[] = [];
+  await sw.dispatch("message", {
+    data: { type: "precache", urls: [`/canciones/${ID1}`, `/canciones/${ID2}`], token: "t2" },
+    source: { postMessage: (m: never) => sent.push(m) },
+  });
+  const offline = sw.named.get("cancionero-offline-v2");
+  check("sw precache: no guarda una respuesta redirigida", !!offline && offline.store.size === 1 && sent[0]?.ok === 1 && sent[0]?.failed === 1, JSON.stringify(sent[0]));
+  check("reglas: /api/songs?ids= no se guarda (una entrada por combinación)", !rules.isCacheableUrl("/api/songs", new URLSearchParams("ids=a,b")));
+  check("reglas: /api/songs?limit&offset sí", rules.isCacheableUrl("/api/songs", new URLSearchParams("limit=24&offset=0")));
+}
+
 swTests()
+  .then(swExtraTests)
   .catch((err) => {
     failures++;
     console.log("  FAIL: error en las pruebas del service worker —", err);

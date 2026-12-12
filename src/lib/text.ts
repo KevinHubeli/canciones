@@ -11,7 +11,7 @@ export function normalizeTitle(s: string): string {
     .normalize("NFD")
     .replace(DIACRITICS_RE, "")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 }
 

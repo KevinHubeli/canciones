@@ -8,7 +8,10 @@ function plural(n: number, one: string, many: string): string {
 
 /** "hace un momento", "hace 3 horas", "hace 2 semanas"... */
 export function timeAgo(from: Date | string | number, now: Date | number = Date.now()): string {
-  const diff = Math.max(0, +now - +new Date(from));
+  const raw = +now - +new Date(from);
+  // Una fecha inválida no tiene que verse como "hace NaN años".
+  if (!Number.isFinite(raw)) return "";
+  const diff = Math.max(0, raw);
   if (diff < MINUTE) return "hace un momento";
   if (diff < HOUR) return `hace ${plural(Math.floor(diff / MINUTE), "minuto", "minutos")}`;
   if (diff < DAY) return `hace ${plural(Math.floor(diff / HOUR), "hora", "horas")}`;
@@ -21,5 +24,6 @@ export function timeAgo(from: Date | string | number, now: Date | number = Date.
 
 /** Días enteros transcurridos desde `from`. */
 export function daysSince(from: Date | string | number, now: Date | number = Date.now()): number {
-  return Math.max(0, Math.floor((+now - +new Date(from)) / DAY));
+  const days = Math.floor((+now - +new Date(from)) / DAY);
+  return Number.isFinite(days) ? Math.max(0, days) : 0;
 }

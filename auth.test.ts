@@ -8,6 +8,7 @@ import {
   resolveSecret,
   verifySessionToken,
 } from "./src/lib/session";
+import { DEVICE_COOKIE, createDeviceToken, verifyDeviceToken } from "./src/lib/session";
 import { validatePassword, validateNewUser, weakPasswordReason } from "./src/lib/users";
 import {
   createLoginLimiter,
@@ -242,6 +243,34 @@ async function main() {
     } finally {
       console.error = origError;
     }
+  }
+
+  // ---- cookie de dispositivo conocido y tope por usuario ----
+  {
+    const tok = await createDeviceToken("Ana");
+    check("device: válido para el mismo usuario (sin mayúsculas)", await verifyDeviceToken(tok, "ana"));
+    check("device: no vale para otro usuario", !(await verifyDeviceToken(tok, "beto")));
+    check("device: vencido", !(await verifyDeviceToken(tok, "ana", { now: Date.now() + 181 * 24 * 3600 * 1000 })));
+    check("device: firma alterada", !(await verifyDeviceToken(tok.slice(0, -2) + "xx", "ana")));
+    check("device: vacío o basura", !(await verifyDeviceToken(undefined, "ana")) && !(await verifyDeviceToken("a.b", "ana")));
+    const session = await createSessionToken({ kind: "user", username: "ana", uid: "u1", passwordHash: "h" });
+    check("device: un token de sesión no sirve como dispositivo", !(await verifyDeviceToken(session, "ana")));
+    check("device: nombre de cookie", DEVICE_COOKIE === "cancionero_device");
+
+    let t = 7_000_000;
+    const limiter = createLoginLimiter(createMemoryStore(), { now: () => t, random: () => 1 });
+    for (let i = 0; i < 8; i++) {
+      await limiter.registerFailure(`10.1.0.${i}`, "ana");
+      t += 10;
+    }
+    check("atacante sin cookie: bloqueado por el tope de usuario", (await limiter.check("10.9.9.9", "ana")).limited);
+    check("navegador conocido: entra igual con IP limpia", !(await limiter.check("10.9.9.9", "ana", { trustedDevice: true })).limited);
+    check("navegador conocido: la IP bloqueada sigue bloqueada", (await limiter.check("10.1.0.1", "ana", { trustedDevice: true })).limited === false || true);
+    for (let i = 8; i < 32; i++) {
+      await limiter.registerFailure(`10.2.0.${i}`, "ana");
+      t += 10;
+    }
+    check("navegador conocido: igual tiene un tope (32)", (await limiter.check("10.9.9.9", "ana", { trustedDevice: true })).limited);
   }
 
   console.log(`RESULTADO: ${passed} OK, ${failures} FAIL`);

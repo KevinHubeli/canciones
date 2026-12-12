@@ -116,7 +116,8 @@ function SlideView({ slide }: { slide: Slide }) {
 }
 
 // generateMetadata y la página piden el mismo power: con cache() se lee una sola vez por pedido.
-const loadSetlist = cache((id: string) => getSetlist(id).catch(() => null));
+// Un error de la base sube al error.tsx en vez de mostrarse como "no existe".
+const loadSetlist = cache((id: string) => getSetlist(id));
 
 export async function generateMetadata({
   params,
@@ -124,7 +125,9 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const setlist = UUID_RE.test(id) ? await loadSetlist(id) : null;
+  if (!UUID_RE.test(id)) return { title: "Power no encontrado" };
+  const setlist = await loadSetlist(id).catch(() => undefined);
+  if (setlist === undefined) return { title: "Vista previa" };
   return { title: setlist ? `Vista previa · ${setlist.title}` : "Power no encontrado" };
 }
 

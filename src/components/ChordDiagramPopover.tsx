@@ -1,7 +1,7 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   diagramBaseFret,
@@ -28,6 +28,21 @@ export default function ChordDiagramPopover({
   const bass = getBassDiagram(chord);
   const keyboard = getKeyboardDiagram(chord);
   const nothingAvailable = !guitar && !bass && !keyboard;
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  // Escape lo cierra (teclado externo / tablet) y el foco pasa al botón de cerrar.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  useEffect(() => {
+    closeRef.current?.focus();
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onCloseRef.current();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   // Va directo al <body>: si no, queda atrapado debajo de la barra de navegación.
   return createPortal(
@@ -36,15 +51,20 @@ export default function ChordDiagramPopover({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xs rounded-t-3xl bg-night p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Diagrama del acorde ${chord}`}
+        className="max-h-[100dvh] w-full max-w-xs overflow-y-auto rounded-t-3xl bg-night p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between">
           <span className="font-mono text-lg font-semibold text-chord-gold">{chord}</span>
           <button
+            ref={closeRef}
+            type="button"
             onClick={onClose}
             aria-label="Cerrar"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-plum text-mist"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-plum text-mist"
           >
             <X size={16} />
           </button>
@@ -88,9 +108,11 @@ function Tab({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`rounded-full px-3 py-1.5 text-xs font-medium ${
+      aria-pressed={active}
+      className={`min-h-11 rounded-full px-4 text-xs font-medium ${
         active ? "bg-accent text-night" : "bg-plum text-lilac-light"
       } ${disabled ? "opacity-30" : ""}`}
     >

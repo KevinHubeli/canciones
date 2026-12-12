@@ -1,6 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+const SESSION_TEXT = "Se venció la sesión. Entrá de nuevo y volvé a pegar las URLs que faltan.";
 
 const MAX_URLS = 10;
 const CHUNK = 3;
@@ -37,6 +39,16 @@ export default function BatchImport() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stopRef = useRef(false);
+  const runningRef = useRef(false);
+  const authLostRef = useRef(false);
+
+  // Si se cierra el panel (o se sale de la pantalla) a mitad de camino, no se siguen
+  // cargando canciones a escondidas.
+  useEffect(() => {
+    return () => {
+      stopRef.current = true;
+    };
+  }, []);
 
   const patch = (url: string, changes: Partial<Item>) =>
     setItems((prev) => prev.map((it) => (it.url === url ? { ...it, ...changes } : it)));
@@ -55,6 +67,11 @@ export default function BatchImport() {
         patch(item.url, { status: "duplicate", duplicateOf: data.duplicateOf });
         return;
       }
+      if (res.status === 401) {
+        authLostRef.current = true;
+        patch(item.url, { status: "error", error: SESSION_TEXT });
+        return;
+      }
       if (!res.ok) {
         patch(item.url, { status: "error", error: data.error ?? "No se pudo guardar la canción." });
         return;
@@ -66,19 +83,22 @@ export default function BatchImport() {
   }
 
   async function handleRun() {
+    if (runningRef.current) return;
     const urls = [...new Set(text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
     if (urls.length === 0) return;
     if (urls.length > MAX_URLS) {
       setError(`Pegá hasta ${MAX_URLS} URLs por vez (pegaste ${urls.length}).`);
       return;
     }
+    runningRef.current = true;
+    authLostRef.current = false;
     setError(null);
     stopRef.current = false;
     setRunning(true);
     setItems(urls.map((url) => ({ url, status: "pending" })));
 
     for (let i = 0; i < urls.length; i += CHUNK) {
-      if (stopRef.current) break;
+      if (stopRef.current || authLostRef.current) break;
       const chunk = urls.slice(i, i + CHUNK);
       chunk.forEach((url) => patch(url, { status: "reading" }));
       let results: {
@@ -97,7 +117,12 @@ export default function BatchImport() {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) results = data.results ?? [];
-        else failure = data.error ?? "No pudimos leer esas páginas.";
+        else if (res.status === 401) {
+          authLostRef.current = true;
+          failure = SESSION_TEXT;
+        } else if (res.status === 413 || res.status === 504) {
+          failure = "La lectura tardó demasiado. Probá con menos URLs.";
+        } else failure = data.error ?? "No pudimos leer esas páginas.";
       } catch {
         failure = "No pudimos conectarnos para leer esas páginas.";
       }
@@ -114,14 +139,16 @@ export default function BatchImport() {
           patch(url, { status: "duplicate", duplicateOf: r.duplicateOf });
           continue;
         }
-        if (stopRef.current) {
+        if (stopRef.current || authLostRef.current) {
           patch(url, { status: "pending" });
           continue;
         }
         await createSong(item, false);
       }
     }
+    runningRef.current = false;
     setRunning(false);
+    if (authLostRef.current) setError(SESSION_TEXT);
   }
 
   const saved = items.filter((i) => i.status === "saved").length;
@@ -134,6 +161,7 @@ export default function BatchImport() {
         value={text}
         onChange={(e) => setText(e.target.value)}
         rows={5}
+        aria-label="URLs de las canciones, una por línea"
         inputMode="url"
         spellCheck={false}
         autoCapitalize="none"
@@ -167,7 +195,24 @@ export default function BatchImport() {
         mismo título te avisa antes de cargarla.
       </p>
 
-      {error && <p className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">{error}</p>}
+      {error && (
+        <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
+          {error}
+          {error === SESSION_TEXT && (
+            <>
+              {" "}
+              <a
+                href="/admin/login?next=%2Fadmin%2Fnueva"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold underline"
+              >
+                Entrar en otra pestaña
+              </a>
+            </>
+          )}
+        </p>
+      )}
 
       {items.length > 0 && (
         <div aria-live="polite">

@@ -26,17 +26,27 @@ export default function TrashList() {
   const [restoring, setRestoring] = useState<Set<string>>(new Set());
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [emptying, setEmptying] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+
+  // Mensaje según lo que contestó el servidor (sesión vencida, error suyo o de red).
+  function failure(status: number | null, serverText: unknown, fallback: string): string {
+    setSessionExpired(status === 401);
+    if (status === 401) return "Se venció la sesión.";
+    if (status === null) return "No pudimos conectarnos. Revisá tu conexión y probá de nuevo.";
+    return typeof serverText === "string" && serverText ? serverText : fallback;
+  }
 
   useEffect(() => {
     let cancelled = false;
     fetch("/api/songs/trash")
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error())))
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((data) => {
         if (!cancelled) setSongs(data.songs ?? []);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setError("No pudimos cargar la papelera.");
+        const status = err instanceof Error ? Number(err.message) : NaN;
+        setError(failure(Number.isFinite(status) ? status : null, null, "No pudimos cargar la papelera."));
         setSongs([]);
       });
     return () => {
@@ -45,23 +55,28 @@ export default function TrashList() {
   }, []);
 
   async function handleRestore(song: TrashedSong) {
+    if (restoring.has(song.id)) return;
     setError(null);
     setNotice(null);
+    setSessionExpired(false);
     setRestoring((prev) => new Set(prev).add(song.id));
     try {
       const res = await fetch(`/api/songs/${song.id}/restore`, { method: "POST" });
+      if (res.status === 404) {
+        // Ya no está en la papelera (otra persona la restauró o la vació): sale de la lista.
+        setSongs((prev) => (prev ?? []).filter((s) => s.id !== song.id));
+        setError(`"${song.title}" ya no estaba en la papelera.`);
+        return;
+      }
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "");
+        setError(failure(res.status, data.error, `No se pudo restaurar "${song.title}".`));
+        return;
       }
       setSongs((prev) => (prev ?? []).filter((s) => s.id !== song.id));
       setNotice({ text: `Restauramos "${song.title}".`, songId: song.id });
-    } catch (err) {
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : `No se pudo restaurar "${song.title}".`
-      );
+    } catch {
+      setError(failure(null, null, ""));
     } finally {
       setRestoring((prev) => {
         const next = new Set(prev);
@@ -72,13 +87,19 @@ export default function TrashList() {
   }
 
   async function handleEmpty() {
+    if (emptying) return;
     setEmptying(true);
     setError(null);
     setNotice(null);
+    setSessionExpired(false);
     try {
       const res = await fetch("/api/songs/trash", { method: "DELETE" });
-      if (!res.ok) throw new Error();
       const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(failure(res.status, data.error, "No se pudo vaciar la papelera."));
+        setConfirmEmpty(false);
+        return;
+      }
       const purged = typeof data.purged === "number" ? data.purged : (songs?.length ?? 0);
       setSongs([]);
       setNotice({
@@ -89,7 +110,7 @@ export default function TrashList() {
       });
       setConfirmEmpty(false);
     } catch {
-      setError("No se pudo vaciar la papelera.");
+      setError(failure(null, null, ""));
       setConfirmEmpty(false);
     } finally {
       setEmptying(false);
@@ -103,6 +124,14 @@ export default function TrashList() {
       {error && (
         <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
           {error}
+          {sessionExpired && (
+            <>
+              {" "}
+              <a href="/admin/login?next=%2Fadmin%2Fpapelera" className="font-semibold underline">
+                Entrar de nuevo
+              </a>
+            </>
+          )}
         </p>
       )}
       {notice && (

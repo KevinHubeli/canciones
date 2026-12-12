@@ -78,7 +78,13 @@ export default function SongList() {
       const data = await res.json();
       if (searchId !== searchIdRef.current) return;
       setFailures(0);
-      setSongs((prev) => (offset === 0 ? data.songs : [...prev, ...data.songs]));
+      setSongs((prev) => {
+        if (offset === 0) return data.songs;
+        // Si se agregó o borró una canción entre página y página, el corte por offset puede
+        // repetir una: se descartan las que ya están (si no, React avisa de claves repetidas).
+        const seen = new Set(prev.map((s) => s.id));
+        return [...prev, ...data.songs.filter((s: SongSummary) => !seen.has(s.id))];
+      });
       setHasMore(Boolean(data.hasMore));
     } catch {
       if (searchId !== searchIdRef.current) return;
@@ -108,12 +114,16 @@ export default function SongList() {
     latestRef.current = { query: query.trim(), tags: activeTags, count: songs.length };
   });
 
-  // Debounce de la búsqueda: espera a que el usuario deje de tipear.
+  // Debounce de la búsqueda: espera a que el usuario deje de tipear. La primera carga
+  // (al abrir la pantalla) sale sin demora.
+  const firstSearchRef = useRef(true);
   useEffect(() => {
+    const delay = firstSearchRef.current ? 0 : 300;
+    firstSearchRef.current = false;
     const id = setTimeout(() => {
       setFailures(0);
       load(query.trim(), activeTags, 0);
-    }, 300);
+    }, delay);
     return () => clearTimeout(id);
   }, [query, activeTags, load]);
 
@@ -185,7 +195,7 @@ export default function SongList() {
               type="button"
               onClick={() => toggleTag(tag)}
               aria-pressed={active}
-              className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`min-h-11 rounded-full border px-3.5 text-xs font-medium transition-colors ${
                 active
                   ? "border-accent bg-accent text-night"
                   : "border-plum bg-night/50 text-lilac-light"
@@ -305,7 +315,7 @@ function ErrorBox({
       <button
         type="button"
         onClick={onRetry}
-        className="rounded-full bg-accent px-5 py-2 text-sm font-semibold text-night"
+        className="min-h-11 rounded-full bg-accent px-5 text-sm font-semibold text-night"
       >
         Reintentar
       </button>

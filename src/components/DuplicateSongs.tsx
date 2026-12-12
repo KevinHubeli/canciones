@@ -16,15 +16,23 @@ function bestOf(songs: DuplicateSong[]): string {
 
 const groupKey = (g: DuplicateGroup) => g.songs.map((s) => s.id).join("-");
 
-/** Manda una canción a la papelera; true si salió bien. */
-async function trashSong(id: string): Promise<boolean> {
+type TrashResult = "ok" | "unauthorized" | "failed";
+
+/**
+ * Manda una canción a la papelera. Si ya no estaba (404: otra persona la borró
+ * antes) el resultado es el mismo que se buscaba, así que cuenta como bien.
+ */
+async function trashSong(id: string): Promise<TrashResult> {
   try {
     const res = await fetch(`/api/songs/${id}`, { method: "DELETE" });
-    return res.ok;
+    if (res.ok || res.status === 404) return "ok";
+    return res.status === 401 ? "unauthorized" : "failed";
   } catch {
-    return false;
+    return "failed";
   }
 }
+
+const SESSION_TEXT = "Se venció la sesión. Entrá de nuevo y probá otra vez.";
 
 export default function DuplicateSongs() {
   const [groups, setGroups] = useState<DuplicateGroup[] | null>(null);
@@ -63,24 +71,28 @@ export default function DuplicateSongs() {
   }
 
   async function handleDelete() {
-    if (!pending) return;
+    if (!pending || deleting) return;
     const song = pending;
     setDeleting(true);
     setError(null);
     setNotice(null);
-    if (await trashSong(song.id)) {
+    const result = await trashSong(song.id);
+    if (result === "ok") {
       removeFromGroups([song.id]);
       setNotice(`"${song.title}" está en la papelera.`);
-      setPending(null);
     } else {
-      setError("No se pudo mandar la canción a la papelera.");
+      setError(
+        result === "unauthorized" ? SESSION_TEXT : "No se pudo mandar la canción a la papelera."
+      );
     }
+    // El diálogo se cierra siempre: el resultado (bien o mal) se ve en el aviso de arriba.
+    setPending(null);
     setDeleting(false);
   }
 
   // Fusionar: se conserva la elegida y las otras copias van a la papelera.
   async function handleMerge() {
-    if (!pendingMerge) return;
+    if (!pendingMerge || deleting) return;
     const group = pendingMerge;
     const keepId = keepChoice[groupKey(group)] ?? bestOf(group.songs);
     const others = group.songs.filter((s) => s.id !== keepId);
@@ -88,8 +100,15 @@ export default function DuplicateSongs() {
     setError(null);
     setNotice(null);
     const done: string[] = [];
+    let unauthorized = false;
     for (const song of others) {
-      if (await trashSong(song.id)) done.push(song.id);
+      const result = await trashSong(song.id);
+      if (result === "ok") done.push(song.id);
+      // Con la sesión vencida, los pedidos que siguen van a fallar igual.
+      if (result === "unauthorized") {
+        unauthorized = true;
+        break;
+      }
     }
     removeFromGroups(done);
     setPendingMerge(null);
@@ -102,7 +121,9 @@ export default function DuplicateSongs() {
       );
     } else {
       setError(
-        `Solo se pudieron mandar ${done.length} de ${others.length} copias a la papelera. Probá de nuevo.`
+        `${unauthorized ? `${SESSION_TEXT} ` : ""}Solo se pudieron mandar ${done.length} de ${
+          others.length
+        } copias a la papelera.${unauthorized ? "" : " Probá de nuevo."}`
       );
     }
   }
@@ -111,9 +132,21 @@ export default function DuplicateSongs() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 px-5 pb-10">
-      {error && <p className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">{error}</p>}
+      {error && (
+        <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
+          {error}
+          {error.includes("Se venció la sesión") && (
+            <>
+              {" "}
+              <a href="/admin/login?next=%2Fadmin%2Fduplicados" className="font-semibold underline">
+                Entrar de nuevo
+              </a>
+            </>
+          )}
+        </p>
+      )}
       {notice && (
-        <p className="rounded-xl bg-plum px-3 py-2 text-sm text-mist">
+        <p role="status" className="rounded-xl bg-plum px-3 py-2 text-sm text-mist">
           {notice}{" "}
           <Link href="/admin/papelera" className="underline">
             Ver papelera

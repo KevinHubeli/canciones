@@ -1,6 +1,6 @@
-import { and, arrayOverlaps, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, arrayOverlaps, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { setlists, songs, type SongRow } from "@/db/schema";
+import { setlists, songVersions, songs, type SongRow } from "@/db/schema";
 import type { Song, SongSummary } from "@/lib/types";
 import { NO_CHORDS_FILTER } from "@/lib/tags";
 import { normalizeTitle } from "@/lib/text";
@@ -162,6 +162,12 @@ export async function createSongsBulk(
   return inserted;
 }
 
+/**
+ * Con `expectedMs` el cambio solo se aplica si la canción sigue con ese
+ * updatedAt (comparado al milisegundo: Postgres guarda microsegundos y JS no),
+ * en la misma sentencia, así dos personas no se pisan. Devuelve null si no
+ * existe (o está en la papelera) o si cambió mientras tanto.
+ */
 export async function updateSong(
   id: string,
   input: Partial<{
@@ -173,24 +179,34 @@ export async function updateSong(
     body: string;
     bpm: number | null;
     notes: string | null;
-  }>
+  }>,
+  opts: { expectedMs?: number } = {}
 ): Promise<Song | null> {
+  const conditions = [eq(songs.id, id), NOT_DELETED];
+  if (opts.expectedMs !== undefined) {
+    conditions.push(
+      sql`date_trunc('milliseconds', ${songs.updatedAt}) = ${new Date(opts.expectedMs).toISOString()}::timestamptz`
+    );
+  }
   const [row] = await getDb()
     .update(songs)
     .set({ ...input, updatedAt: sql`now()` })
-    .where(and(eq(songs.id, id), NOT_DELETED))
+    .where(and(...conditions))
     .returning();
   return row ? toSong(row) : null;
 }
 
-/** Manda la canción a la papelera (no la borra de verdad). */
-export async function deleteSong(id: string): Promise<boolean> {
+/**
+ * Manda la canción a la papelera (no la borra de verdad). Devuelve la canción
+ * (con su último estado, para el historial y el registro) o null si no existe.
+ */
+export async function deleteSong(id: string): Promise<Song | null> {
   const [row] = await getDb()
     .update(songs)
     .set({ deletedAt: sql`now()` })
     .where(and(eq(songs.id, id), NOT_DELETED))
-    .returning({ id: songs.id });
-  return Boolean(row);
+    .returning();
+  return row ? toSong(row) : null;
 }
 
 export type TrashedSong = { id: string; title: string; artist: string; deletedAt: string };
@@ -248,12 +264,15 @@ async function purgeTrashed(ids: string[] | null): Promise<number> {
     .select()
     .from(setlists)
     .where(arrayOverlaps(setlists.songIds, purgedIds));
-  const updates = affected.map((row) =>
-    db.update(setlists).set(removeSongsFromSetlistData(row, purgedIds)).where(eq(setlists.id, row.id))
-  );
-  if (updates.length > 0) {
-    await db.batch(updates as unknown as Parameters<typeof db.batch>[0]);
-  }
+  // Sin la canción, su historial de versiones ya no se puede alcanzar desde la
+  // app: se borra en la misma tanda (una transacción) que la limpieza de los powers.
+  const statements = [
+    db.delete(songVersions).where(inArray(songVersions.songId, purgedIds)),
+    ...affected.map((row) =>
+      db.update(setlists).set(removeSongsFromSetlistData(row, purgedIds)).where(eq(setlists.id, row.id))
+    ),
+  ];
+  await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
   return purgedIds.length;
 }
 
@@ -300,18 +319,29 @@ export async function findDuplicateGroups(): Promise<DuplicateGroup[]> {
     .sort((a, b) => a.title.localeCompare(b.title));
 }
 
+export type TitleEntry = { id: string; title: string };
+
+/** Id y título de todas las canciones que no están en la papelera (una sola consulta, para buscar varios duplicados). */
+export async function listActiveTitles(): Promise<TitleEntry[]> {
+  return getDb().select({ id: songs.id, title: songs.title }).from(songs).where(NOT_DELETED);
+}
+
+/** Busca en una lista ya cargada otra canción con el mismo título normalizado. `excludeId` deja afuera a la que se está editando. */
+export function findTitleIn(
+  entries: TitleEntry[],
+  title: string,
+  excludeId?: string
+): TitleEntry | null {
+  const key = normalizeTitle(title);
+  if (!key) return null;
+  return entries.find((r) => r.id !== excludeId && normalizeTitle(r.title) === key) ?? null;
+}
+
 /** Otra canción ya cargada con el mismo título (normalizado), si existe. `excludeId` deja afuera a la que se está editando. */
 export async function findSongWithSameTitle(
   title: string,
   excludeId?: string
-): Promise<{ id: string; title: string } | null> {
-  const key = normalizeTitle(title);
-  if (!key) return null;
-  const conditions = [NOT_DELETED];
-  if (excludeId) conditions.push(ne(songs.id, excludeId));
-  const rows = await getDb()
-    .select({ id: songs.id, title: songs.title })
-    .from(songs)
-    .where(and(...conditions));
-  return rows.find((r) => normalizeTitle(r.title) === key) ?? null;
+): Promise<TitleEntry | null> {
+  if (!normalizeTitle(title)) return null;
+  return findTitleIn(await listActiveTitles(), title, excludeId);
 }

@@ -229,6 +229,10 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   check("merge: nombres repetidos se conservan (la limpieza es del sanitize)", twice.length === 2);
 }
 {
+  const many = Array.from({ length: 5000 }, (_, i) => ({ name: i % 2 ? "FINAL" : "ALABANZA", position: 0 }));
+  check("sanitize: tope de divisores", sanitizeDividers(many, 3).length <= 100);
+}
+{
   const ds: SetlistDivider[] = [
     { name: "ALABANZA", position: 0 },
     { name: "ADORACIÓN", position: 2 },

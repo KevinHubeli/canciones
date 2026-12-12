@@ -49,7 +49,12 @@ const dateFormat = new Intl.DateTimeFormat("es-AR", {
   minute: "2-digit",
 });
 
-type SearchParams = { limit?: string; user?: string; action?: string; entity?: string };
+// Un parámetro repetido (?user=a&user=b) llega como lista: se toma el primero.
+type SearchParams = Record<"limit" | "user" | "action" | "entity", string | string[] | undefined>;
+
+function first(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
 
 function isKey<T extends string>(map: Record<T, unknown>, value: string | undefined): value is T {
   return value !== undefined && Object.prototype.hasOwnProperty.call(map, value);
@@ -63,14 +68,36 @@ export default async function HistorialPage({
   if (!(await requireAdmin())) redirect("/admin/login");
 
   const params = await searchParams;
-  const limit = Math.min(MAX, Math.max(PAGE, Number(params.limit) || PAGE));
-  const action = isKey(ACTION_LABEL, params.action) ? params.action : undefined;
-  const entity = isKey(ENTITY_LABEL, params.entity) ? params.entity : undefined;
-  const user = params.user?.trim() || undefined;
+  const limit = Math.min(MAX, Math.max(PAGE, Number(first(params.limit)) || PAGE));
+  const rawAction = first(params.action);
+  const rawEntity = first(params.entity);
+  const action = isKey(ACTION_LABEL, rawAction) ? rawAction : undefined;
+  const entity = isKey(ENTITY_LABEL, rawEntity) ? rawEntity : undefined;
+  const user = first(params.user)?.trim() || undefined;
 
   // Se traen las últimas MAX entradas y se filtra acá: así "Ver más" y la lista de
   // usuarios funcionan igual con o sin filtros.
-  const all = await listAudit(MAX);
+  const loaded = await listAudit(MAX).catch((err) => {
+    console.error("No se pudo leer el historial:", err);
+    return null;
+  });
+  if (!loaded) {
+    return (
+      <main className="flex flex-1 flex-col pt-12">
+        <div className="mb-4 px-5">
+          <span className="text-xs uppercase tracking-[0.3em] text-lilac-light">Panel de admin</span>
+          <h1 className="font-display text-2xl text-mist">Historial</h1>
+        </div>
+        <p role="alert" className="mx-5 rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
+          No pudimos cargar el historial. Probá de nuevo en un rato.{" "}
+          <Link href="/admin/historial" className="underline">
+            Reintentar
+          </Link>
+        </p>
+      </main>
+    );
+  }
+  const all = loaded;
   const users = [...new Set(all.map((e) => e.username))].sort((a, b) => a.localeCompare(b, "es"));
   const filtered = all.filter(
     (e) =>

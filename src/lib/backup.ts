@@ -2,7 +2,7 @@ import { getTableColumns, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { getDb } from "@/db";
 import { setlists, songs, songVersions } from "@/db/schema";
-import { DIVIDER_NAMES, type SetlistDivider } from "@/lib/dividers";
+import { MAX_DIVIDERS, sanitizeDividers, type SetlistDivider } from "@/lib/dividers";
 import {
   isIsoDateTime,
   isUuid,
@@ -20,7 +20,6 @@ export const BACKUP_MAX_CHARS = 30 * 1024 * 1024;
 const MAX_SONGS = 20_000;
 const MAX_SETLISTS = 5_000;
 const MAX_VERSIONS = 200_000;
-const VERSION_REASONS = ["update", "delete", "chords", "restore", "revert"];
 
 export type BackupSong = {
   id: string;
@@ -130,10 +129,13 @@ export async function exportBackup(): Promise<BackupFile> {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
+// Postgres no admite el carácter NUL en un text: haría fallar todo el batch.
+const hasNul = (s: string) => s.includes("\u0000");
+
 /** Texto de largo acotado. */
 function str(o: Obj, key: string, max: number, opts: { allowEmpty?: boolean } = {}): string | null {
   const v = o[key];
-  if (typeof v !== "string" || v.length > max) return null;
+  if (typeof v !== "string" || v.length > max || hasNul(v)) return null;
   if (!opts.allowEmpty && !v.trim()) return null;
   return v;
 }
@@ -156,7 +158,7 @@ function parseSong(raw: unknown, i: number): Parsed<BackupSong> {
 
   let category: string | null = null;
   if (raw.category !== null && raw.category !== undefined) {
-    if (typeof raw.category !== "string" || raw.category.length > 200) {
+    if (typeof raw.category !== "string" || raw.category.length > 200 || hasNul(raw.category)) {
       return fail("Canción", i, "la categoría no es válida.");
     }
     category = raw.category;
@@ -165,14 +167,16 @@ function parseSong(raw: unknown, i: number): Parsed<BackupSong> {
   if (
     !Array.isArray(tags) ||
     tags.length > 50 ||
-    !tags.every((t) => typeof t === "string" && t.length <= 100)
+    !tags.every((t) => typeof t === "string" && t.length <= 100 && !hasNul(t))
   ) {
     return fail("Canción", i, "las etiquetas no son válidas.");
   }
   const bpm = parseBpm(raw.bpm);
   if (!bpm.ok) return fail("Canción", i, "el tempo no es válido.");
   const notes = parseNotes(raw.notes);
-  if (!notes.ok) return fail("Canción", i, "las notas no son válidas.");
+  if (!notes.ok || (notes.value !== null && hasNul(notes.value))) {
+    return fail("Canción", i, "las notas no son válidas.");
+  }
 
   const deletedAt = raw.deletedAt ?? null;
   if (deletedAt !== null && !isIsoDateTime(deletedAt)) {
@@ -206,47 +210,37 @@ function parseSetlist(raw: unknown, i: number): Parsed<BackupSetlist> {
   const title = str(raw, "title", 500);
   if (title === null) return fail("Power", i, "falta el nombre.");
 
-  const songIds = raw.songIds ?? [];
-  if (!Array.isArray(songIds) || songIds.length > 1000 || !songIds.every(isUuid)) {
+  const songIdsRaw = raw.songIds ?? [];
+  if (!Array.isArray(songIdsRaw) || songIdsRaw.length > 1000 || !songIdsRaw.every(isUuid)) {
     return fail("Power", i, "la lista de canciones no es válida.");
   }
-  if (new Set(songIds).size !== songIds.length) {
-    return fail("Power", i, "la lista de canciones tiene repetidas.");
-  }
+  // El resto de la app nunca guarda repetidas; si el archivo las trae, se dejan
+  // las primeras (rechazar todo el respaldo por eso sería peor).
+  const songIds = [...new Set(songIdsRaw as string[])];
 
   const transposeRaw = raw.transpose ?? {};
   if (!isObj(transposeRaw)) return fail("Power", i, "los tonos no son válidos.");
   const transpose: Record<string, number> = {};
+  // Lo que guarda la app (cualquier número, claves sin chequear) puede no pasar un
+  // chequeo estricto: se descartan las entradas inservibles en vez de rechazar el respaldo.
   for (const [key, value] of Object.entries(transposeRaw)) {
-    if (!isUuid(key) || typeof value !== "number" || !Number.isInteger(value) || Math.abs(value) > 24) {
-      return fail("Power", i, "los tonos no son válidos.");
-    }
-    transpose[key] = value;
+    if (!isUuid(key) || typeof value !== "number" || !Number.isFinite(value)) continue;
+    transpose[key] = Math.max(-24, Math.min(24, Math.round(value)));
   }
 
   const dividersRaw = raw.dividers ?? [];
-  if (!Array.isArray(dividersRaw) || dividersRaw.length > 100) {
+  if (!Array.isArray(dividersRaw) || dividersRaw.length > MAX_DIVIDERS * 10) {
     return fail("Power", i, "los divisores no son válidos.");
   }
-  const dividers: SetlistDivider[] = [];
-  for (const d of dividersRaw) {
-    if (
-      !isObj(d) ||
-      !(DIVIDER_NAMES as readonly unknown[]).includes(d.name) ||
-      typeof d.position !== "number" ||
-      !Number.isInteger(d.position) ||
-      d.position < 0 ||
-      d.position > songIds.length
-    ) {
-      return fail("Power", i, "los divisores no son válidos.");
-    }
-    dividers.push({ name: d.name as SetlistDivider["name"], position: d.position });
-  }
+  // Nombres inválidos se descartan y las posiciones se acotan al largo de la lista.
+  const dividers = sanitizeDividers(dividersRaw, songIds.length);
 
   const serviceDate = parseServiceDate(raw.serviceDate);
   if (!serviceDate.ok) return fail("Power", i, "la fecha del culto no es válida.");
   const notes = parseNotes(raw.notes);
-  if (!notes.ok) return fail("Power", i, "las notas no son válidas.");
+  if (!notes.ok || (notes.value !== null && hasNul(notes.value))) {
+    return fail("Power", i, "las notas no son válidas.");
+  }
   if (!isIsoDateTime(raw.createdAt) || !isIsoDateTime(raw.updatedAt)) {
     return fail("Power", i, "las fechas de creación y edición no son válidas.");
   }
@@ -277,7 +271,7 @@ function parseVersion(raw: unknown, i: number): Parsed<BackupVersion> {
   if (title === null || artist === null || originalKey === null || body === null || savedBy === null) {
     return fail("Versión", i, "faltan datos o no son válidos.");
   }
-  if (typeof raw.reason !== "string" || !VERSION_REASONS.includes(raw.reason)) {
+  if (typeof raw.reason !== "string" || !raw.reason || raw.reason.length > 50 || hasNul(raw.reason)) {
     return fail("Versión", i, "el motivo no es válido.");
   }
   if (!isIsoDateTime(raw.savedAt)) return fail("Versión", i, "la fecha no es válida.");

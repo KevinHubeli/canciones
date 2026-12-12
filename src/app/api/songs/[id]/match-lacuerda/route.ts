@@ -8,6 +8,7 @@ import { logAudit } from "@/lib/audit";
 import { saveVersion } from "@/lib/versions";
 import { hasChords, lyricsSimilarity } from "@/lib/text";
 import { isUuid } from "@/lib/validation";
+import { INVALID_REQUEST, readOptionalJsonObject } from "@/lib/http";
 
 // Buscar (hasta 3 intentos) + descargar la canción puede tardar bastante.
 export const maxDuration = 60;
@@ -40,18 +41,10 @@ export async function POST(
   }
 
   // El cuerpo es opcional (el cliente viejo no manda nada).
-  let force = false;
-  let dryRun = false;
-  try {
-    const raw = await request.text();
-    if (raw.trim()) {
-      const parsed = JSON.parse(raw) as { force?: unknown; dryRun?: unknown };
-      force = parsed.force === true;
-      dryRun = parsed.dryRun === true;
-    }
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const parsed = await readOptionalJsonObject(request);
+  if (!parsed) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
+  const force = parsed.force === true;
+  const dryRun = parsed.dryRun === true;
 
   try {
     const song = await getSong(id);
@@ -93,14 +86,33 @@ export async function POST(
       return NextResponse.json({ matched: true, dryRun: true, reason: "ok", url, similarity });
     }
 
-    await saveVersion(song, "chords");
-    const updated = await updateSong(id, {
-      body: imported.body,
-      originalKey: imported.originalKey,
-      artist: song.artist || imported.artist,
-    });
+    // Buscar en LaCuerda puede tardar casi un minuto: si mientras tanto otra
+    // persona tocó la canción, no se le pisa el cambio.
+    const updated = await updateSong(
+      id,
+      {
+        body: imported.body,
+        originalKey: imported.originalKey,
+        artist: song.artist || imported.artist,
+      },
+      { expectedMs: new Date(song.updatedAt).getTime() }
+    );
+    if (!updated) {
+      return NextResponse.json(
+        {
+          matched: false,
+          reason: "error",
+          conflict: true,
+          error: "Otra persona modificó la canción mientras la buscábamos. Probá de nuevo.",
+        },
+        { status: 409 }
+      );
+    }
 
-    await logAudit({ action: "chords", entity: "song", entityId: id, title: song.title });
+    await Promise.all([
+      saveVersion(song, "chords"),
+      logAudit({ action: "chords", entity: "song", entityId: id, title: song.title }),
+    ]);
     return NextResponse.json({ matched: true, reason: "ok", url, similarity, song: updated });
   } catch (err) {
     console.error("POST /api/songs/[id]/match-lacuerda failed:", err);

@@ -1,11 +1,16 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
+  DEVICE_COOKIE,
   SESSION_COOKIE,
+  createDeviceToken,
   createSessionToken,
+  deviceCookieOptions,
   sessionCookieOptions,
+  verifyDeviceToken,
   type SessionSubject,
 } from "@/lib/session";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 import { normalizeUsername, verifyUser } from "@/lib/users";
 import { clientIp, getLoginLimiter } from "@/lib/rateLimit";
 
@@ -39,15 +44,15 @@ async function authenticate(
   return null;
 }
 
+// Tope de largo de lo que se tipea: más que cualquier contraseña real y evita
+// hacer trabajar al hash con textos enormes.
+const MAX_FIELD_LENGTH = 1024;
+
 export async function POST(request: NextRequest) {
   const ip = clientIp(request);
 
-  let body: { username?: unknown; password?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
 
   const adminUser = process.env.ADMIN_USER;
   const adminPassword = process.env.ADMIN_PASSWORD;
@@ -64,8 +69,15 @@ export async function POST(request: NextRequest) {
   // El tope por usuario cuenta lo que se tipeó, exista o no ese usuario: no revela cuáles hay.
   const limitUser = typedUser ? normalizeUsername(typedUser) : null;
 
+  // Un navegador que ya entró antes como este usuario tiene un tope por usuario más
+  // alto: así quien ataca la cuenta desde otras IPs no lo deja afuera de su propia
+  // cuenta (ver el comentario de limiter.check).
+  const trustedDevice =
+    limitUser !== null &&
+    (await verifyDeviceToken(request.cookies.get(DEVICE_COOKIE)?.value, limitUser).catch(() => false));
+
   const limiter = getLoginLimiter();
-  const limit = await limiter.check(ip, limitUser);
+  const limit = await limiter.check(ip, limitUser, { trustedDevice });
   if (limit.limited) {
     const minutes = Math.ceil(limit.retryAfterSeconds / 60);
     return NextResponse.json(
@@ -78,7 +90,10 @@ export async function POST(request: NextRequest) {
   }
 
   const subject =
-    typeof username === "string" && typeof password === "string"
+    typeof username === "string" &&
+    typeof password === "string" &&
+    username.length <= MAX_FIELD_LENGTH &&
+    password.length <= MAX_FIELD_LENGTH
       ? await authenticate(typedUser, password, adminUser, adminPassword)
       : null;
 
@@ -96,5 +111,8 @@ export async function POST(request: NextRequest) {
   const token = await createSessionToken(subject);
   const response = NextResponse.json({ ok: true });
   response.cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+  if (limitUser) {
+    response.cookies.set(DEVICE_COOKIE, await createDeviceToken(limitUser), deviceCookieOptions);
+  }
   return response;
 }

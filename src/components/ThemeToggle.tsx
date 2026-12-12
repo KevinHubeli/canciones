@@ -37,7 +37,7 @@ export default function ThemeToggle() {
   }
 
   if (theme === null) {
-    return <span className="flex h-9 w-9 shrink-0" aria-hidden />;
+    return <span className="flex h-11 w-11 shrink-0" aria-hidden />;
   }
 
   const isDark = theme === "dark";
@@ -46,7 +46,7 @@ export default function ThemeToggle() {
       type="button"
       onClick={toggle}
       aria-label={isDark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lilac-light"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lilac-light"
     >
       {isDark ? <Sun size={18} strokeWidth={1.8} /> : <Moon size={18} strokeWidth={1.8} />}
     </button>

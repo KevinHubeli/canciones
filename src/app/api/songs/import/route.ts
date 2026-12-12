@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/session";
 import { importFromUrl } from "@/lib/importers";
 import { ImportError, NetworkImportError } from "@/lib/importers/shared";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 
 export const maxDuration = 30;
 
@@ -10,12 +11,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
 
-  let body: { url?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
 
   if (typeof body.url !== "string" || !body.url.trim()) {
     return NextResponse.json({ error: "Falta la URL a importar." }, { status: 400 });

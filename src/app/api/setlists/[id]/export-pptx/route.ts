@@ -31,6 +31,15 @@ export async function GET(
     return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
   }
 
+  try {
+    return await buildPptxResponse(id);
+  } catch (err) {
+    console.error("GET /api/setlists/[id]/export-pptx failed:", err);
+    return NextResponse.json({ error: "No pudimos armar el PowerPoint. Probá de nuevo." }, { status: 500 });
+  }
+}
+
+async function buildPptxResponse(id: string): Promise<NextResponse> {
   const setlist = await getSetlist(id);
   if (!setlist) {
     return NextResponse.json({ error: "No encontramos ese power." }, { status: 404 });
@@ -126,18 +135,17 @@ export async function GET(
     });
   }
 
-  let buffer: Buffer;
-  try {
-    buffer = (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
-  } catch {
-    return NextResponse.json({ error: "No pudimos armar el PowerPoint. Probá de nuevo." }, { status: 500 });
-  }
+  const buffer = (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
 
   return new NextResponse(new Uint8Array(buffer), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
       // Con tildes y ñ: filename ASCII de respaldo + filename* UTF-8 (RFC 5987).
       "Content-Disposition": pptxContentDisposition(setlist.title),
+      // Sin caché: el archivo refleja el power tal como está AHORA (un músico lo baja
+      // minutos antes del culto, justo después de que alguien lo editó) y un caché
+      // compartido serviría una versión vieja. El costo de armarlo es por descarga manual.
+      "Cache-Control": "private, no-store",
     },
   });
 }

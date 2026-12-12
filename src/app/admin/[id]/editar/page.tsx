@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { requireAdmin } from "@/lib/session";
+import { isUuid } from "@/lib/validation";
 import { getSong } from "@/lib/songs";
 import SongForm from "@/components/SongForm";
 
@@ -11,7 +12,9 @@ export default async function EditarCancionPage({
   if (!(await requireAdmin())) redirect("/admin/login");
 
   const { id } = await params;
-  const song = await getSong(id).catch(() => null);
+  if (!isUuid(id)) notFound();
+  // Si la base falla, el error se muestra (error.tsx) en vez de decir que la canción no existe.
+  const song = await getSong(id);
   if (!song) notFound();
 
   return (

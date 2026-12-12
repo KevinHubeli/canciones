@@ -2,6 +2,7 @@ import { collapseSame, diffLines, hasChanges } from "./src/lib/lineDiff";
 import { computeStats, daysBetween, lastMonths, usageDay, type StatSong } from "./src/lib/statsCalc";
 import { summarizeBackup } from "./src/lib/backupFile";
 import { daysSince, timeAgo } from "./src/lib/timeAgo";
+import { safeNext } from "./src/components/LoginForm";
 
 let failures = 0;
 let passed = 0;
@@ -156,6 +157,27 @@ const mk = (id: string, over: Partial<StatSong> = {}): StatSong => ({
   check("timeAgo: años", ago(800 * D) === "hace 2 años");
   check("timeAgo: futuro no da negativos", ago(-5 * D) === "hace un momento");
   check("daysSince", daysSince(now - 12 * D - H, now) === 12);
+  check("timeAgo: fecha inválida no da NaN", timeAgo("no es una fecha", now) === "");
+  check("daysSince: fecha inválida da 0", daysSince("no es una fecha", now) === 0);
+}
+
+// ---- safeNext (destino después de entrar) ----
+{
+  check("next: /admin", safeNext("/admin") === "/admin");
+  check("next: sub-página", safeNext("/admin/powers/nuevo") === "/admin/powers/nuevo");
+  check("next: con query", safeNext("/admin/historial?user=ana") === "/admin/historial?user=ana");
+  check("next: vacío o undefined", safeNext("") === "/admin" && safeNext(undefined) === "/admin");
+  check("next: lista (?next=a&next=b)", safeNext(["/admin/x", "/admin/y"]) === "/admin");
+  check("next: //evil.com", safeNext("//evil.com") === "/admin");
+  check("next: /\\evil.com", safeNext("/\\evil.com") === "/admin");
+  check("next: /admin/\\evil.com", safeNext("/admin/\\evil.com") === "/admin");
+  check("next: URL absoluta", safeNext("https://evil.com/admin") === "/admin");
+  check("next: javascript:", safeNext("javascript:alert(1)") === "/admin");
+  check("next: /administrador no es /admin", safeNext("/administrador") === "/admin");
+  check("next: otra ruta del sitio", safeNext("/canciones/1") === "/admin");
+  check("next: salto de línea", safeNext("/admin/x\n//evil.com") === "/admin");
+  check("next: no vuelve al login", safeNext("/admin/login") === "/admin" && safeNext("/admin/login?next=/admin") === "/admin");
+  check("next: /admin//evil.com sigue en el sitio", safeNext("/admin//evil.com") === "/admin//evil.com");
 }
 
 console.log(`RESULTADO: ${passed} OK, ${failures} FAIL`);

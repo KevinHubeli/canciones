@@ -13,6 +13,12 @@ const PASSWORD_RULE = "mínimo 8, nada obvio como 12345678";
 const inputClass =
   "rounded-2xl border border-plum bg-night/50 px-4 py-3 text-mist placeholder:text-lilac-light/70 focus:outline-none focus:ring-2 focus:ring-accent";
 
+/** Estas rutas son del dueño: 401/403 casi siempre es que se venció la sesión. */
+function failText(status: number, serverText: unknown, fallback: string): string {
+  if (status === 401 || status === 403) return "Se venció la sesión (o ya no sos el dueño). Entrá de nuevo.";
+  return typeof serverText === "string" && serverText ? serverText : fallback;
+}
+
 export default function UsersAdmin({ ownerName }: { ownerName: string }) {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [username, setUsername] = useState("");
@@ -26,17 +32,19 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
   const [resetSaving, setResetSaving] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetDone, setResetDone] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     fetch("/api/admin/users")
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error())))
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((data) => {
         if (!cancelled) setUsers(data.users ?? []);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setError("No pudimos cargar los usuarios.");
+        const status = err instanceof Error ? Number(err.message) : NaN;
+        setError(failText(status, null, "No pudimos cargar los usuarios."));
         setUsers([]);
       });
     return () => {
@@ -46,6 +54,7 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -54,9 +63,9 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "No se pudo crear el usuario.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.user) {
+        setError(failText(res.status, data.error, "No se pudo crear el usuario."));
         return;
       }
       setUsers((prev) =>
@@ -80,6 +89,7 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
 
   async function handleReset(e: React.FormEvent, user: AdminUser) {
     e.preventDefault();
+    if (resetSaving) return;
     setResetSaving(true);
     setResetError(null);
     try {
@@ -89,8 +99,15 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
         body: JSON.stringify({ password: resetPassword }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 404) {
+        // El usuario ya no existe (lo eliminaron mientras tanto): sale de la lista.
+        setUsers((prev) => (prev ?? []).filter((u) => u.id !== user.id));
+        setResetId(null);
+        setError(`"${user.username}" ya no existe.`);
+        return;
+      }
       if (!res.ok) {
-        setResetError(data.error ?? "No se pudo cambiar la contraseña.");
+        setResetError(failText(res.status, data.error, "No se pudo cambiar la contraseña."));
         return;
       }
       setResetId(null);
@@ -104,17 +121,25 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
   }
 
   async function handleDelete() {
-    if (!pending) return;
+    // Un segundo toque mientras el primero viaja mandaría otro DELETE que devuelve 404 y muestra un error falso.
+    if (!pending || deleting) return;
     const user = pending;
+    setDeleting(true);
     setError(null);
     try {
       const res = await fetch(`/api/admin/users/${user.id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error();
-      setUsers((prev) => (prev ?? []).filter((u) => u.id !== user.id));
+      // 404: ya no existía (otra sesión del dueño lo eliminó): el resultado es el mismo.
+      if (!res.ok && res.status !== 404) {
+        const data = await res.json().catch(() => ({}));
+        setError(failText(res.status, data.error, "No se pudo eliminar el usuario."));
+      } else {
+        setUsers((prev) => (prev ?? []).filter((u) => u.id !== user.id));
+      }
     } catch {
-      setError("No se pudo eliminar el usuario.");
+      setError("No pudimos conectarnos: no se pudo eliminar el usuario.");
     } finally {
       setPending(null);
+      setDeleting(false);
     }
   }
 
@@ -133,8 +158,8 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
         </Link>
       </p>
 
-      {error && <p className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">{error}</p>}
-      {resetDone && <p className="rounded-xl bg-plum/60 px-3 py-2 text-sm text-mist">{resetDone}</p>}
+      {error && <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">{error}</p>}
+      {resetDone && <p role="status" className="rounded-xl bg-plum/60 px-3 py-2 text-sm text-mist">{resetDone}</p>}
 
       <ul className="flex flex-col gap-1.5">
         <li className="flex items-center justify-between rounded-xl border border-accent/60 bg-accent/10 px-3 py-2.5">
@@ -172,6 +197,7 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
                   value={resetPassword}
                   onChange={(e) => setResetPassword(e.target.value)}
                   type="password"
+                  aria-label={`Contraseña nueva de ${user.username}`}
                   placeholder={`Contraseña nueva (${PASSWORD_RULE})`}
                   autoComplete="new-password"
                   className={inputClass}
@@ -208,6 +234,7 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
         <input
           value={username}
           onChange={(e) => setUsername(e.target.value)}
+          aria-label="Usuario nuevo"
           placeholder="Usuario (ej: maria)"
           autoCapitalize="none"
           autoComplete="off"
@@ -217,6 +244,7 @@ export default function UsersAdmin({ ownerName }: { ownerName: string }) {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           type="password"
+          aria-label="Contraseña del usuario nuevo"
           placeholder={`Contraseña (${PASSWORD_RULE})`}
           autoComplete="new-password"
           className={inputClass}

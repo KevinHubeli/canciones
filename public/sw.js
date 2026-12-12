@@ -33,11 +33,38 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(RUNTIME_CACHE).then((cache) =>
       // Una por una: si falla "/" (sin red) igual se guarda la pantalla sin conexión.
-      Promise.all([OFFLINE_URL, "/", "/canciones"].map((url) => cache.add(url).catch(() => {})))
+      Promise.all(
+        [OFFLINE_URL, "/", "/canciones"].map(async (url) => {
+          try {
+            await cache.add(url);
+            if (url === OFFLINE_URL) return;
+            // Con sus scripts y estilos: en la primera visita todavía no hay service worker
+            // controlando la página, así que esos archivos no pasaron por el caché y la
+            // pantalla guardada se abriría sin sus scripts.
+            const hit = await cache.match(url);
+            const html = hit ? await hit.text() : "";
+            await cacheAssets(rules.extractStaticAssets(html, MAX_PRECACHE_ASSETS));
+          } catch {
+            // sin red o sin cuota: se sigue con lo demás
+          }
+        })
+      )
     )
   );
   self.skipWaiting();
 });
+
+async function cacheAssets(paths) {
+  await runPool(paths, 4, async (path) => {
+    try {
+      if (await caches.match(path)) return;
+      const response = await fetch(path);
+      if (isStorable(response)) await store(RUNTIME_CACHE, path, response, MAX_RUNTIME_ENTRIES);
+    } catch {
+      // Un archivo que no se pudo bajar no invalida el resto.
+    }
+  });
+}
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -51,7 +78,8 @@ self.addEventListener("activate", (event) => {
 });
 
 function isStorable(response) {
-  return response && response.status === 200 && response.type === "basic";
+  // "redirected": si el pedido terminó en otra página (ej. un login), esa respuesta no es la de esta URL.
+  return Boolean(response) && response.status === 200 && response.type === "basic" && !response.redirected;
 }
 
 function isRscRequest(request, url) {
@@ -69,22 +97,36 @@ async function matchAny(key) {
 async function trimCache(cache, max) {
   const keys = await cache.keys();
   let extra = keys.length - max;
-  for (const request of keys) {
+  if (extra <= 0) return;
+  // Se borra primero lo más viejo que NO es un script/estilo de la app: esos archivos
+  // los necesitan las páginas guardadas para abrir sin conexión. Solo si sigue sobrando se tocan.
+  const evictable = keys.filter((r) => !PROTECTED_PATHS.includes(new URL(r.url).pathname));
+  const ordered = [
+    ...evictable.filter((r) => !rules.isImmutableAsset(new URL(r.url).pathname)),
+    ...evictable.filter((r) => rules.isImmutableAsset(new URL(r.url).pathname)),
+  ];
+  for (const request of ordered) {
     if (extra <= 0) break;
-    if (PROTECTED_PATHS.includes(new URL(request.url).pathname)) continue;
     await cache.delete(request);
     extra--;
   }
 }
 
+/** Guarda la copia. Devuelve false si no se pudo (cuota llena, respuesta no guardable). */
 async function store(cacheName, key, response, max) {
+  let cache;
   try {
-    const cache = await caches.open(cacheName);
+    cache = await caches.open(cacheName);
     await cache.put(key, response);
+  } catch {
+    return false;
+  }
+  try {
     await trimCache(cache, max);
   } catch {
-    // Cuota llena o respuesta no guardable: se sigue sin esa copia.
+    // la poda es mejor esfuerzo
   }
+  return true;
 }
 
 function offlineJson() {
@@ -231,7 +273,8 @@ async function precache(urls, token, source) {
 
   await runPool(keys, 4, async (key) => {
     try {
-      const response = await fetch(key, { credentials: "same-origin" });
+      // "no-cache": revalida con el servidor; si no, podría guardarse una copia vieja del caché HTTP.
+      const response = await fetch(key, { credentials: "same-origin", cache: "no-cache" });
       if (!isStorable(response)) {
         failed++;
         return;
@@ -243,22 +286,15 @@ async function precache(urls, token, source) {
         const html = await response.clone().text();
         for (const asset of rules.extractStaticAssets(html, MAX_PRECACHE_ASSETS)) assets.add(asset);
       }
-      await store(OFFLINE_CACHE, key, response, MAX_OFFLINE_ENTRIES);
-      ok++;
+      // Si no entró en el caché (cuota llena) no se cuenta como disponible sin conexión.
+      if (await store(OFFLINE_CACHE, key, response, MAX_OFFLINE_ENTRIES)) ok++;
+      else failed++;
     } catch {
       failed++;
     }
   });
 
-  await runPool([...assets].slice(0, MAX_PRECACHE_ASSETS), 4, async (path) => {
-    try {
-      if (await caches.match(path)) return;
-      const response = await fetch(path);
-      if (isStorable(response)) await store(RUNTIME_CACHE, path, response, MAX_RUNTIME_ENTRIES);
-    } catch {
-      // Un archivo que no se pudo bajar no invalida el resto.
-    }
-  });
+  await cacheAssets([...assets].slice(0, MAX_PRECACHE_ASSETS));
 
   if (source) {
     source.postMessage({ type: "precache-done", token, ok, failed, total: keys.length });

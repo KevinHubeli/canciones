@@ -32,7 +32,7 @@ import {
   insertInSection,
 } from "@/lib/powerTemplates";
 import Spinner from "@/components/Spinner";
-import ConfirmDialog from "@/components/ConfirmDialog";
+import ConfirmDialog, { ConflictNotice } from "@/components/ConfirmDialog";
 
 const PAGE_SIZE = 30;
 
@@ -76,9 +76,16 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
   const [notes, setNotes] = useState(initial?.notes ?? "");
   // Lista única y ordenada: canciones y divisores (ALABANZA, OFRENDA...) mezclados.
   const [items, setItems] = useState<Item[]>(() => initialItems(initial));
-  const [baseline] = useState(() =>
+  const [baseline, setBaseline] = useState(() =>
     snapshot(initial?.title ?? "", initial?.serviceDate ?? "", initial?.notes ?? "", initialItems(initial))
   );
+  // "updatedAt" de la versión que se está editando: el servidor lo compara para detectar pisadas.
+  const [updatedAt, setUpdatedAt] = useState<string | undefined>(initial?.updatedAt);
+  // Otra persona guardó este power mientras se editaba (409 con conflict: true).
+  const [conflict, setConflict] = useState<{ current: unknown } | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  // Evita guardar dos veces con un doble toque (el estado "saving" llega tarde).
+  const savingRef = useRef(false);
   const selected = items.flatMap((e) => (e.kind === "song" ? [e.song] : []));
   const selectedIds = new Set(selected.map((s) => s.id));
 
@@ -258,7 +265,11 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
       key: `s-${song.id}`,
       song: { ...song, semitones: lastTones[song.id]?.semitones ?? 0 },
     };
-    setItems((prev) => insertInSection(prev, addToKey ? prev.findIndex((e) => e.key === addToKey) : null, item));
+    setItems((prev) => {
+      // Dos toques seguidos antes de que se redibuje no tienen que repetir la canción.
+      if (prev.some((e) => e.kind === "song" && e.song.id === song.id)) return prev;
+      return insertInSection(prev, addToKey ? prev.findIndex((e) => e.key === addToKey) : null, item);
+    });
   }
 
   function addDivider(name: DividerName) {
@@ -404,10 +415,14 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
     }
   }
 
-  async function handleSave() {
-    if (!title.trim() || selected.length === 0) return;
+  async function handleSave(force = false) {
+    if (savingRef.current || !title.trim() || selected.length === 0) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
+    setConflict(null);
+    setSessionExpired(false);
+    let navigating = false;
     try {
       const transpose: Record<string, number> = {};
       for (const s of selected) transpose[s.id] = s.semitones;
@@ -423,21 +438,88 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
           dividers,
           serviceDate: serviceDate || null,
           notes: notes.trim() || null,
+          // Si alguien más lo cambió desde que se abrió, el servidor avisa (409 con conflict).
+          ...(initial && updatedAt ? { expectedUpdatedAt: updatedAt } : {}),
+          ...(force ? { force: true } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.conflict === true) {
+        setConflict({ current: data.current });
+        return;
+      }
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setError(
+          "Se venció la sesión. Entrá de nuevo en otra pestaña y después guardá acá; el power que armaste sigue en esta pantalla."
+        );
+        return;
+      }
+      if (res.status === 404 && initial) {
+        setError("Este power ya no existe (alguien lo eliminó). Lo que armaste sigue acá.");
+        return;
+      }
+      if (res.status === 413) {
+        setError("El power es demasiado grande para guardarlo.");
+        return;
+      }
+      if (res.status === 429) {
+        setError(data.error ?? "Hiciste demasiados pedidos seguidos. Esperá un momento y probá de nuevo.");
+        return;
+      }
       if (!res.ok) {
         setError(data.error ?? "No se pudo guardar el power.");
         return;
       }
+      if (typeof data.setlist?.updatedAt === "string") setUpdatedAt(data.setlist.updatedAt);
+      navigating = true;
       setLeaving(true);
       router.push("/admin/powers");
       router.refresh();
     } catch {
-      setError("No se pudo guardar el power.");
+      setError("No pudimos conectarnos para guardar el power. Lo que armaste sigue acá: probá de nuevo.");
     } finally {
-      setSaving(false);
+      // Con el power ya guardado el botón queda apagado hasta cambiar de pantalla:
+      // un toque de más no tiene que crear el power dos veces.
+      if (!navigating) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
+  }
+
+  // Descarta lo editado y carga la versión que guardó la otra persona.
+  async function reloadTheirs() {
+    if (!initial) return;
+    let fresh: Setlist | null = null;
+    const c = conflict?.current as Partial<Setlist> | undefined;
+    if (c && typeof c.title === "string" && Array.isArray(c.songs)) fresh = c as Setlist;
+    if (!fresh) {
+      try {
+        const res = await fetch(`/api/setlists/${initial.id}`);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.setlist) fresh = data.setlist as Setlist;
+        else
+          setError(
+            res.status === 404
+              ? "Ese power ya no existe."
+              : (data.error ?? "No pudimos cargar la versión nueva. Probá de nuevo.")
+          );
+      } catch {
+        setError("No pudimos conectarnos para cargar la versión nueva. Probá de nuevo.");
+      }
+      if (!fresh) return;
+    }
+    const nextItems = initialItems(fresh);
+    setTitle(fresh.title);
+    setServiceDate(fresh.serviceDate ?? "");
+    setNotes(fresh.notes ?? "");
+    setItems(nextItems);
+    setBaseline(snapshot(fresh.title, fresh.serviceDate ?? "", fresh.notes ?? "", nextItems));
+    setUpdatedAt(fresh.updatedAt);
+    setAddToKey(null);
+    setConflict(null);
+    setError(null);
   }
 
   const usedInfo = new Map(recentlyUsed.map((s) => [s.id, s]));
@@ -472,6 +554,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
       <input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
+        aria-label="Nombre del power"
         placeholder="Nombre del power (ej: Domingo 14/09 - Mañana)"
         className="rounded-2xl border border-plum bg-night/50 px-4 py-3 text-mist placeholder:text-lilac-light/70 focus:outline-none focus:ring-2 focus:ring-accent"
       />
@@ -499,10 +582,38 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
         </label>
       </div>
 
-      {error && <p className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">{error}</p>}
+      {error && (
+        <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
+          {error}
+          {sessionExpired && (
+            <>
+              {" "}
+              <a
+                href={`/admin/login?next=${encodeURIComponent(
+                  initial ? `/admin/powers/${initial.id}/editar` : "/admin/powers/nuevo"
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold underline"
+              >
+                Entrar en otra pestaña
+              </a>
+            </>
+          )}
+        </p>
+      )}
+
+      {conflict && initial && (
+        <ConflictNotice
+          what="power"
+          busy={saving}
+          onOverwrite={() => void handleSave(true)}
+          onReload={() => void reloadTheirs()}
+        />
+      )}
 
       <button
-        onClick={handleSave}
+        onClick={() => void handleSave()}
         disabled={saving || !title.trim() || selected.length === 0}
         className={`rounded-full py-3 text-sm font-semibold ${
           saving || !title.trim() || selected.length === 0
@@ -579,7 +690,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                   <button
                     onClick={() => moveBy(entry.key, -1)}
                     disabled={i === 0}
-                    aria-label="Subir"
+                    aria-label={`Subir ${labelOf(entry)}`}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-plum text-lilac-light disabled:opacity-30"
                   >
                     <ArrowUp size={14} />
@@ -587,14 +698,14 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                   <button
                     onClick={() => moveBy(entry.key, 1)}
                     disabled={i === items.length - 1}
-                    aria-label="Bajar"
+                    aria-label={`Bajar ${labelOf(entry)}`}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-plum text-lilac-light disabled:opacity-30"
                   >
                     <ArrowDown size={14} />
                   </button>
                   <button
                     onClick={() => removeItem(entry.key)}
-                    aria-label="Quitar"
+                    aria-label={`Quitar ${labelOf(entry)}`}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-plum text-lilac-light"
                   >
                     <X size={14} />
@@ -650,7 +761,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                     <span>Tono:</span>
                     <button
                       onClick={() => changeSemitones(song.id, -1)}
-                      aria-label="Bajar semitono"
+                      aria-label={`Bajar un semitono: ${song.title}`}
                       className="flex h-6 w-6 items-center justify-center rounded-full bg-plum"
                     >
                       <Minus size={12} />
@@ -660,7 +771,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                     </span>
                     <button
                       onClick={() => changeSemitones(song.id, 1)}
-                      aria-label="Subir semitono"
+                      aria-label={`Subir un semitono: ${song.title}`}
                       className="flex h-6 w-6 items-center justify-center rounded-full bg-plum"
                     >
                       <Plus size={12} />
@@ -764,7 +875,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                   <button
                     onClick={() => addSong(song)}
                     disabled={added}
-                    aria-label="Agregar al power"
+                    aria-label={`Agregar "${song.title}" al power`}
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-plum text-mist disabled:opacity-30"
                   >
                     <Plus size={16} />
@@ -781,6 +892,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          aria-label="Buscar canción para agregar"
           placeholder="Buscar canción para agregar..."
           className="w-full rounded-full border border-plum bg-night/50 py-2.5 pl-10 pr-4 text-sm text-mist placeholder:text-lilac-light/70"
         />
@@ -867,7 +979,7 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                   <button
                     onClick={() => addSong(song)}
                     disabled={added}
-                    aria-label="Agregar al power"
+                    aria-label={`Agregar "${song.title}" al power`}
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-plum text-mist disabled:opacity-30"
                   >
                     <Plus size={16} />

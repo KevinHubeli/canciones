@@ -56,6 +56,10 @@ export default function BackupAdmin() {
     setDownloadError(null);
     try {
       const res = await fetch("/api/admin/backup");
+      if (res.status === 401 || res.status === 403) {
+        setDownloadError("Se venció la sesión (o ya no sos el dueño). Entrá de nuevo y probá otra vez.");
+        return;
+      }
       if (!res.ok) throw new Error();
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -103,7 +107,8 @@ export default function BackupAdmin() {
   }
 
   async function handleRestore() {
-    if (!pending) return;
+    // Un segundo toque en "Restaurar" no tiene que mandar el respaldo otra vez.
+    if (!pending || restoring) return;
     setRestoring(true);
     setRestoreError(null);
     try {
@@ -113,7 +118,14 @@ export default function BackupAdmin() {
         body: pending.text,
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error ?? "");
+      if (res.status === 401 || res.status === 403) {
+        throw new Error("Se venció la sesión (o ya no sos el dueño). Entrá de nuevo y probá otra vez.");
+      }
+      if (res.status === 413) {
+        // Lo corta el servidor (o la plataforma) antes de leerlo: el cuerpo no es JSON.
+        throw new Error("El archivo es demasiado grande para restaurarlo desde acá.");
+      }
+      if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "");
       setResult({
         songs: Number(data.songs) || 0,
         setlists: Number(data.setlists) || 0,

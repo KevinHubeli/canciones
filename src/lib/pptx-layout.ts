@@ -341,6 +341,9 @@ export function pptxFileNames(title: string): { ascii: string; unicode: string }
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 100)
+      // Cortar a los 100 puede partir un emoji al medio; un surrogate suelto hace
+      // fallar encodeURIComponent (URIError) y el export devolvería 500.
+      .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "")
       .trim() || "power";
   const ascii =
     unicode

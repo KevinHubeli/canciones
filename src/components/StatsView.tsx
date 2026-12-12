@@ -181,23 +181,43 @@ export default function StatsView() {
   const [days, setDays] = useState<number>(60);
   const [loaded, setLoaded] = useState<{ days: number; stats: Stats } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Sube cada vez que se toca "Reintentar", para volver a pedir los mismos datos.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     fetch(`/api/admin/stats?days=${days}`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error())))
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((data) => {
         if (cancelled) return;
         setError(null);
         setLoaded({ days, stats: data.stats });
       })
-      .catch(() => {
-        if (!cancelled) setError("No pudimos calcular las estadísticas.");
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error && err.message === "401"
+            ? "Se venció la sesión. Entrá de nuevo para ver las estadísticas."
+            : "No pudimos calcular las estadísticas."
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [days]);
+  }, [days, attempt]);
+
+  const retryButton = (
+    <button
+      type="button"
+      onClick={() => {
+        setError(null);
+        setAttempt((n) => n + 1);
+      }}
+      className="ml-2 font-semibold underline"
+    >
+      Reintentar
+    </button>
+  );
 
   const stats = loaded?.stats ?? null;
   if (!stats) {
@@ -205,13 +225,14 @@ export default function StatsView() {
       return (
         <p role="alert" className="mx-5 rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
           {error}
+          {retryButton}
         </p>
       );
     }
     return <Spinner label="Calculando estadísticas..." />;
   }
 
-  const refreshing = loaded!.days !== days;
+  const refreshing = loaded!.days !== days && !error;
   const staleLabel = STALE_OPTIONS.find((o) => o.days === days)?.label ?? `${days} días`;
   const withChords = stats.totals.songs - stats.totals.withoutChords;
 
@@ -220,6 +241,7 @@ export default function StatsView() {
       {error && (
         <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
           {error}
+          {retryButton}
         </p>
       )}
 

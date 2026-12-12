@@ -1,5 +1,6 @@
 import { redirect, notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/session";
+import { isUuid } from "@/lib/validation";
 import { getSetlist } from "@/lib/setlists";
 import SetlistBuilder from "@/components/SetlistBuilder";
 
@@ -12,7 +13,9 @@ export default async function EditPowerPage({
   if (!authorized) redirect("/admin/login");
 
   const { id } = await params;
-  const setlist = await getSetlist(id).catch(() => null);
+  if (!isUuid(id)) notFound();
+  // Si la base falla, el error se muestra (error.tsx) en vez de decir que el power no existe.
+  const setlist = await getSetlist(id);
   if (!setlist) notFound();
 
   return (

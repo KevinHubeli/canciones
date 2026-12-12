@@ -4,6 +4,14 @@ export type ParsedLine = { lyrics: string; chords: ParsedChord[] };
 const CHORD_TAG_RE = /\[([^\]]+)\]/g;
 const ROOT_RE = /^([A-G])(#|b)?(.*)$/;
 
+// Lo que puede venir después de la raíz en un acorde real (m, maj7, sus4, add9,
+// dim, aug, º, b5, (add9)...). Sin esto, los textos entre corchetes que no son
+// acordes ("[Coro]", "[Bridge]", "[Final]", "[Acústico]") empiezan con una letra
+// A-G y se "transponían" a "D#oro", "C#ridge"...
+const CHORD_SUFFIX_SOURCE =
+  "(?:min|maj|dim|aug|sus|add|alt|no|m|M|[°º+ø\\-Δ]|o(?=\\d)|\\d{1,2}|[#b]\\d{1,2}|\\([^)]*\\))*$";
+const CHORD_SUFFIX_RE = new RegExp(`^${CHORD_SUFFIX_SOURCE}`);
+
 /**
  * Separa una línea con acordes entre corchetes ("[Dm]Cantare a [Gm]Jehová")
  * en la letra sin corchetes y la posición (en esa letra) de cada acorde.
@@ -18,7 +26,8 @@ export function parseSongLine(raw: string): ParsedLine {
   let match: RegExpExecArray | null;
   while ((match = CHORD_TAG_RE.exec(raw))) {
     lyrics += raw.slice(lastIndex, match.index);
-    chords.push({ index: lyrics.length, chord: match[1] });
+    // "[ Am ]" se lee como "Am": los espacios de más no tienen que impedir transponerlo.
+    chords.push({ index: lyrics.length, chord: match[1].trim() });
     lastIndex = CHORD_TAG_RE.lastIndex;
   }
   lyrics += raw.slice(lastIndex);
@@ -75,6 +84,9 @@ const FLAT_TO_SHARP: Record<string, string> = {
  * Si el string no matchea el patrón de un acorde, se devuelve tal cual.
  */
 export function transposeChord(chord: string, semitones: number, flats?: boolean): string {
+  // Un valor raro (NaN, Infinity) dejaría "undefinedm" en pantalla.
+  if (!Number.isFinite(semitones)) return chord;
+  semitones = Math.round(semitones);
   if (semitones === 0) return chord;
 
   const slashIndex = chord.indexOf("/");
@@ -87,6 +99,7 @@ export function transposeChord(chord: string, semitones: number, flats?: boolean
   const match = chord.match(ROOT_RE);
   if (!match) return chord;
   const [, letter, accidental, suffix] = match;
+  if (!CHORD_SUFFIX_RE.test(suffix)) return chord;
   const rootName = letter + (accidental ?? "");
   const normalized = FLAT_TO_SHARP[rootName] ?? rootName;
   const idx = CHROMATIC.indexOf(normalized as (typeof CHROMATIC)[number]);
@@ -209,13 +222,16 @@ export function toLatinNotation(chord: string): string {
   const match = chord.match(ROOT_RE);
   if (!match) return chord;
   const [, letter, accidental, suffix] = match;
+  if (!CHORD_SUFFIX_RE.test(suffix)) return chord;
   return EN_TO_LATIN[letter] + (accidental ?? "") + suffix;
 }
 
 // Lo que puede seguir a una raíz latina en un acorde real: nada, alteración,
 // número, paréntesis, o una calidad (m, maj, dim, aug, sus, add...). Sirve para
 // no confundir "Fadd9" (inglés: F + add9) con "Fa" + "dd9".
-const LATIN_SUFFIX_RE = /^(?:$|[#b0-9(+°ø-]|m|maj|min|dim|aug|sus|add)/i;
+// Se mira TODO lo que sigue, no solo el comienzo: "Lamento" arranca con "La" + "m",
+// pero "mento" no es una calidad de acorde (y "[Lamento]" no se puede volver "Amento").
+const LATIN_SUFFIX_RE = new RegExp(`^[#b]?${CHORD_SUFFIX_SOURCE}`, "i");
 
 /**
  * Inverso de toLatinNotation: acepta un acorde en notación latina o inglesa y devuelve inglesa.
@@ -313,7 +329,7 @@ export function wrapLine<T extends { index: number; label: string }>(
 // Un token de acorde en texto plano: raíz, calidad (m, maj7, sus4, dim...),
 // extensiones y bajo opcional ("D/F#").
 const PLAIN_CHORD_RE =
-  /^(?:[A-G]|Do|Re|Mi|Fa|Sol|La|Si)(#|b)?(maj|min|m|M|dim|aug|sus|add)?\d{0,2}((sus|add|maj)?\d{1,2}|[#b]\d{1,2}|\([^)]*\))*(\/(?:[A-G]|Do|Re|Mi|Fa|Sol|La|Si)(#|b)?)?$/;
+  /^(?:[A-G]|Do|Re|Mi|Fa|Sol|La|Si)(#|b)?(maj|min|m|M|dim|aug|sus|add)?\d{0,2}((sus|add|maj)?\d{1,2}|[#b]\d{1,2}|\([^)]*\)|sus|[°º+ø])*(\/(?:[A-G]|Do|Re|Mi|Fa|Sol|La|Si)(#|b)?)?$/;
 
 // Marcas de repetición que suelen acompañar a los acordes: "///Am ///", "|Am|", "(x4)".
 const REPEAT_MARK_RE = /^(?:[\/|:\-–—]+|\(?x\d+\)?)$/i;
@@ -431,11 +447,19 @@ function isLoneAmbiguous(line: string): boolean {
 function hasChordEvidence(lines: string[]): boolean {
   return lines.some((line) => {
     if (line.includes("[")) {
-      return /\[(?:[A-G]|Do|Re|Mi|Fa|Sol|La|Si)[^\]]*\]/.test(line);
+      // Solo cuenta lo que realmente es un acorde: "[Coro]" o "[Final]" no son evidencia.
+      return [...line.matchAll(/\[([^\]]+)\]/g)].some((m) => PLAIN_CHORD_RE.test(m[1].trim()));
     }
     if (convertSectionChordLine(line) !== null) return true;
     return isPlainChordLine(line) && !isLoneAmbiguous(line);
   });
+}
+
+function expandTabs(line: string): string {
+  if (!line.includes("\t")) return line;
+  let out = "";
+  for (const ch of line) out += ch === "\t" ? " ".repeat(8 - (out.length % 8)) : ch;
+  return out;
 }
 
 /**
@@ -454,7 +478,9 @@ function hasChordEvidence(lines: string[]): boolean {
  * "sola" o una línea de acordes como "La   Mi" (dos tokens) siguen funcionando.
  */
 export function normalizePlainChordLines(body: string): string[] {
-  const lines = body.split("\n");
+  // CRLF y tabuladores: un "\r" sobrante quedaba en la letra y una tabulación
+  // se dibuja de 8 columnas pero cuenta como 1 carácter (los acordes se corrían).
+  const lines = body.split(/\r\n?|\n/).map(expandTabs);
   const out: string[] = [];
   const evidence = hasChordEvidence(lines);
   const isChordLine = (line: string, following?: string): boolean => {

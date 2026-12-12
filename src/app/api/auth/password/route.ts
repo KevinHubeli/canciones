@@ -8,6 +8,7 @@ import {
 } from "@/lib/session";
 import { checkPassword, getUserById, setUserPassword, validatePassword } from "@/lib/users";
 import { getLoginLimiter } from "@/lib/rateLimit";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 
 export async function POST(request: NextRequest) {
   const session = await getAuthenticatedSession();
@@ -24,12 +25,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let body: { current?: unknown; next?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
   if (typeof body.current !== "string" || typeof body.next !== "string") {
     return NextResponse.json({ error: "Faltan la contraseña actual y la nueva." }, { status: 400 });
   }

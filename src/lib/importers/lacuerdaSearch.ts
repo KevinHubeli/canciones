@@ -27,6 +27,8 @@ export function parseSearchResults(html: string): LaCuerdaCandidate[] {
     // Los slugs van a parar a una URL: solo caracteres de slug.
     if (!artistSlug || !songSlug) continue;
     if (!/^[\w.-]+$/.test(artistSlug) || !/^[\w.-]+$/.test(songSlug)) continue;
+    // "." y ".." se resolverían como directorios al armar la URL.
+    if (/^\.+$/.test(artistSlug) || /^\.+$/.test(songSlug)) continue;
     const key = `${artistSlug}/${songSlug}`;
     if (seen.has(key)) continue;
     seen.add(key);

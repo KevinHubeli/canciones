@@ -18,7 +18,8 @@ import {
   searchLaCuerda,
   type LaCuerdaCandidate,
 } from "./src/lib/importers/lacuerdaSearch";
-import { hasChords, lyricsSimilarity } from "./src/lib/text";
+import { hasChords, lyricsSimilarity, normalizeTitle } from "./src/lib/text";
+import { parseBackup } from "./src/lib/backup";
 import { findJunkLines, removeJunkLines } from "./src/lib/junk";
 import { parseChordPro } from "./src/lib/chordpro";
 
@@ -325,6 +326,75 @@ Mi esperanza
     const r = parseChordPro("[Am]Hola [*nota]mundo\r\n\r\n\r\n\r\nchau [ G ]");
     eq("chordpro: txt sin directivas + anotaciones + espacios", r.body, "[Am]Hola mundo\n\nchau [G]");
     eq("chordpro: sin metadatos", [r.title, r.artist, r.key, r.bpm], [undefined, undefined, undefined, undefined]);
+  }
+
+  // ---- charset y saltos de línea ----
+  {
+    const latin1 = new Uint8Array([...Buffer.from("<html><body>Se\xf1or</body></html>", "latin1")]);
+    const viaHeader = await fetchHtml("https://acordes.lacuerda.net/a/b", {
+      fetchImpl: (async () =>
+        new Response(latin1, { status: 200, headers: { "content-type": "text/html; charset=iso-8859-1" } })) as unknown as typeof fetch,
+    });
+    check("charset: latin-1 por header", viaHeader.includes("Señor"), viaHeader);
+    const viaMeta = await fetchHtml("https://acordes.lacuerda.net/a/b", {
+      fetchImpl: (async () =>
+        new Response(
+          new Uint8Array([...Buffer.from('<html><head><meta charset="iso-8859-1"></head>Se\xf1or', "latin1")]),
+          { status: 200, headers: { "content-type": "text/html" } }
+        )) as unknown as typeof fetch,
+    });
+    check("charset: latin-1 declarado solo en <meta>", viaMeta.includes("Señor"), viaMeta);
+    const sniffed = await fetchHtml("https://acordes.lacuerda.net/a/b", {
+      fetchImpl: (async () => new Response(latin1, { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch,
+    });
+    check("charset: sin declarar y no-UTF8 cae a latin-1", sniffed.includes("Señor"), sniffed);
+    const utf8 = await fetchHtml("https://acordes.lacuerda.net/a/b", {
+      fetchImpl: (async () => new Response("<p>Señor</p>", { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch,
+    });
+    check("charset: UTF-8 sin declarar sigue andando", utf8.includes("Señor"));
+  }
+  {
+    const crlf = '<pre>\r\n<a>G</a>    <a>C</a>\r\nHola mundo feliz\r\n</pre><h1>Hola</h1>';
+    const song = parseLaCuerdaHtml(`<html><body>${crlf}</body></html>`, "https://acordes.lacuerda.net/a/hola");
+    check("CRLF: ninguna línea del cuerpo termina en \\r", !song.body.includes("\r"), JSON.stringify(song.body));
+    eq("CRLF: acordes sobre la letra", song.body, "[G]Hola [C]mundo feliz");
+  }
+  {
+    const c = parseSearchResults("<script>var hds = ['..','a_b','.'];\nvar fns = ['x','..','y'];</script>".replace("\n", " "));
+    eq("slugs '.' y '..' descartados", c.length, 0);
+  }
+  eq("normalizeTitle: letras no latinas no se borran", normalizeTitle("Аллилуйя!"), "аллилуия");
+  eq("normalizeTitle: tildes y signos", normalizeTitle("¡Cristo en Mí!"), "cristo en mi");
+
+  // ---- backup: parseBackup tolerante con lo que guarda la app ----
+  {
+    const u = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const d = "2026-01-01T00:00:00.000Z";
+    const mkSong = (n: number, extra: object = {}) => ({ id: u(n), title: "T", artist: "", originalKey: "C", body: "x", createdAt: d, updatedAt: d, ...extra });
+    const mk = (setlist: object, songs: object[] = [mkSong(1)]) => ({
+      app: "cancionero", version: 1, songs,
+      setlists: [{ id: u(100), title: "P", createdAt: d, updatedAt: d, ...setlist }],
+      versions: [],
+    });
+    const r = parseBackup(
+      mk({
+        songIds: [u(1), u(1), u(2)],
+        transpose: { [u(1)]: 100, "no-uuid": 3, [u(2)]: "x", [u(3)]: 2.4 },
+        dividers: [{ name: "FINAL", position: 99 }, { name: "BASURA", position: 0 }],
+      })
+    );
+    check("backup: power de la app (repetidas, tonos raros, divisor lejos) se acepta", r.ok, JSON.stringify(r));
+    if (r.ok) {
+      const s = r.value.setlists[0];
+      eq("backup: songIds sin repetir", s.songIds, [u(1), u(2)]);
+      eq("backup: tonos saneados", s.transpose, { [u(1)]: 24, [u(3)]: 2 });
+      eq("backup: divisores saneados", s.dividers, [{ name: "FINAL", position: 2 }]);
+    }
+    check("backup: NUL en el título rechazado", !parseBackup(mk({}, [mkSong(1, { title: "a\u0000b" })])).ok);
+    check("backup: NUL en las notas rechazado", !parseBackup(mk({}, [mkSong(1, { notes: "a\u0000b" })])).ok);
+    check("backup: NUL en etiqueta rechazado", !parseBackup(mk({}, [mkSong(1, { tags: ["a\u0000"] })])).ok);
+    check("backup: versión de otro formato rechazada", !parseBackup({ ...mk({}), version: 2 }).ok);
+    check("backup: motivo de versión nuevo aceptado", parseBackup({ ...mk({}), versions: [{ id: u(9), songId: u(1), title: "T", artist: "", originalKey: "C", body: "", savedBy: "x", savedAt: d, reason: "duplicate" }] }).ok);
   }
 
   clearInterval(keepAlive);

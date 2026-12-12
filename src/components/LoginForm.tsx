@@ -1,19 +1,45 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
-export default function LoginForm({ next }: { next: string }) {
+/**
+ * Adónde ir después de entrar. Solo se acepta un path del mismo sitio dentro de
+ * /admin: nada de //sitio.com, /\sitio.com, URLs absolutas ni javascript:.
+ */
+export function safeNext(next: unknown): string {
+  const fallback = "/admin";
+  if (typeof next !== "string" || next.length > 500) return fallback;
+  // Barras invertidas y caracteres de control: algunos navegadores los tratan como "/" y se escapan del sitio.
+  if (/[\\\u0000-\u001f\u007f]/.test(next)) return fallback;
+  if (next !== "/admin" && !/^\/admin[/?#]/.test(next)) return fallback;
+  try {
+    const url = new URL(next, "http://same-origin.invalid");
+    if (url.origin !== "http://same-origin.invalid") return fallback;
+    if (url.pathname !== "/admin" && !url.pathname.startsWith("/admin/")) return fallback;
+    // Volver al login después de entrar no tiene sentido.
+    if (url.pathname.startsWith("/admin/login")) return fallback;
+  } catch {
+    return fallback;
+  }
+  return next;
+}
+
+export default function LoginForm({ next }: { next?: string }) {
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const submitting = useRef(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting.current) return;
+    submitting.current = true;
     setLoading(true);
     setError(null);
+    let navigating = false;
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
@@ -35,12 +61,17 @@ export default function LoginForm({ next }: { next: string }) {
         );
         return;
       }
-      router.push(next);
+      // Entró: el botón queda deshabilitado mientras se navega (no se manda dos veces).
+      navigating = true;
+      router.push(safeNext(next));
       router.refresh();
     } catch {
       setError("No pudimos conectarnos. Probá de nuevo.");
     } finally {
-      setLoading(false);
+      if (!navigating) {
+        submitting.current = false;
+        setLoading(false);
+      }
     }
   }
 
@@ -50,6 +81,7 @@ export default function LoginForm({ next }: { next: string }) {
         value={username}
         onChange={(e) => setUsername(e.target.value)}
         placeholder="Usuario"
+        aria-label="Usuario"
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
@@ -63,6 +95,7 @@ export default function LoginForm({ next }: { next: string }) {
         onChange={(e) => setPassword(e.target.value)}
         type="password"
         placeholder="Contraseña"
+        aria-label="Contraseña"
         autoComplete="current-password"
         name="password"
         required

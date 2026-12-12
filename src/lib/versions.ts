@@ -38,10 +38,12 @@ function toVersion(row: SongVersionRow): SongVersion {
  */
 export async function saveVersion(
   song: { id: string; title: string; artist: string; originalKey: string; body: string },
-  reason: VersionReason
+  reason: VersionReason,
+  /** Quién hizo el cambio, si la ruta ya lo sabe (evita volver a verificar la cookie). */
+  by?: string
 ): Promise<void> {
   try {
-    const savedBy = (await getSessionUsername()) ?? "desconocido";
+    const savedBy = by ?? (await getSessionUsername()) ?? "desconocido";
     const db = getDb();
     await db.batch([
       db.insert(songVersions).values({

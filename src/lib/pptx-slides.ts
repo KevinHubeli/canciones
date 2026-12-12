@@ -24,7 +24,11 @@ export async function buildSlides(setlist: Setlist): Promise<Slide[]> {
   const found = await getSongsByIds(setlist.songs.map((s) => s.id));
   const byId = new Map(found.map((s) => [s.id, s]));
   const entries = mergeEntries(
-    setlist.songs.map((s) => ({ semitones: s.semitones, song: byId.get(s.id) })),
+    setlist.songs.map((s) => ({
+      // Un valor corrupto en el jsonb (texto, NaN) no tiene que ensuciar los acordes.
+      semitones: Number.isFinite(s.semitones) ? Math.round(s.semitones) : 0,
+      song: byId.get(s.id),
+    })),
     setlist.dividers
   );
 

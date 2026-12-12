@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import type { Song } from "@/lib/types";
 import ChordLine from "@/components/ChordLine";
 import BatchImport from "@/components/BatchImport";
+import { ConflictNotice } from "@/components/ConfirmDialog";
 import { SONG_TAGS } from "@/lib/tags";
 import { findJunkLines, removeJunkLines } from "@/lib/junk";
 import { hasChords } from "@/lib/text";
@@ -70,9 +71,17 @@ export default function SongForm({ initial }: { initial?: Song }) {
   const [junkDismissed, setJunkDismissed] = useState(false);
   // Ya hay otra canción con este título: se avisa y se deja guardar igual si es a propósito.
   const [duplicate, setDuplicate] = useState<{ id: string; title: string } | null>(null);
+  // Otra persona guardó esta canción mientras se editaba (409 con conflict: true).
+  const [conflict, setConflict] = useState<{ current: unknown } | null>(null);
+  // Se venció la sesión al guardar: se ofrece entrar en otra pestaña para no perder lo escrito.
+  const [sessionExpired, setSessionExpired] = useState(false);
+  // "updatedAt" de la versión que se está editando: el servidor lo compara para detectar pisadas.
+  const [updatedAt, setUpdatedAt] = useState<string | undefined>(initial?.updatedAt);
+  // Evita guardar dos veces con un doble toque o dos Enter seguidos (el estado llega tarde).
+  const savingRef = useRef(false);
 
   // --- Cambios sin guardar ---
-  const [baseline] = useState(() => JSON.stringify(valuesFrom(initial)));
+  const [baseline, setBaseline] = useState(() => JSON.stringify(valuesFrom(initial)));
   const snapshot = JSON.stringify(values);
   const [saved, setSaved] = useState(false);
   const dirty = !saved && snapshot !== baseline;
@@ -170,6 +179,11 @@ export default function SongForm({ initial }: { initial?: Song }) {
         body: JSON.stringify({ url: importUrl.trim() }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setError("Se venció la sesión. Entrá de nuevo en otra pestaña y probá importar otra vez.");
+        return;
+      }
       if (!res.ok) {
         setError(data.error ?? "No pudimos importar esa canción.");
         return;
@@ -235,15 +249,20 @@ export default function SongForm({ initial }: { initial?: Song }) {
     return null;
   }
 
-  async function save(force = false) {
+  async function save(mode: false | "duplicate" | "conflict" = false) {
+    if (savingRef.current) return;
     const problem = validate();
     if (problem) {
       setError(problem);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     setDuplicate(null);
+    setConflict(null);
+    setSessionExpired(false);
+    let navigating = false;
     try {
       const res = await fetch(initial ? `/api/songs/${initial.id}` : "/api/songs", {
         method: initial ? "PATCH" : "POST",
@@ -257,25 +276,50 @@ export default function SongForm({ initial }: { initial?: Song }) {
           body,
           bpm: bpm.trim() ? Number(bpm) : null,
           notes: notes.trim() ? notes : null,
-          force,
+          // Son dos permisos distintos: guardar con título repetido no pisa cambios ajenos.
+          force: mode === "conflict",
+          allowDuplicate: mode !== false,
+          // Si alguien más la cambió desde que se abrió, el servidor avisa (409 con conflict).
+          ...(initial && updatedAt ? { expectedUpdatedAt: updatedAt } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.conflict === true) {
+        setConflict({ current: data.current });
+        return;
+      }
       if (res.status === 409 && data.duplicateOf) {
         setDuplicate(data.duplicateOf);
         return;
       }
       if (res.status === 401) {
+        setSessionExpired(true);
         setError(
-          "Se venció la sesión. Volvé a entrar y guardá de nuevo; lo que escribiste queda guardado como borrador en este navegador."
+          "Se venció la sesión. Entrá de nuevo en otra pestaña y después guardá acá; lo que escribiste sigue en esta pantalla y también queda como borrador en este navegador."
         );
+        return;
+      }
+      if (res.status === 404 && initial) {
+        setError(
+          "Esta canción ya no está (puede que la hayan mandado a la papelera). Lo que escribiste sigue acá y queda como borrador: restaurala desde la papelera y guardá de nuevo."
+        );
+        return;
+      }
+      if (res.status === 413) {
+        setError("La canción es demasiado grande para guardarla. Acortá la letra o las notas.");
+        return;
+      }
+      if (res.status === 429) {
+        setError(data.error ?? "Hiciste demasiados pedidos seguidos. Esperá un momento y probá de nuevo.");
         return;
       }
       if (!res.ok) {
         setError(data.error ?? "No se pudo guardar la canción. Lo que escribiste sigue acá.");
         return;
       }
+      if (typeof data.song?.updatedAt === "string") setUpdatedAt(data.song.updatedAt);
       // Guardada: ya no hay nada pendiente ni borrador que recuperar.
+      navigating = true;
       setSaved(true);
       clearDraft();
       router.push("/admin");
@@ -283,8 +327,47 @@ export default function SongForm({ initial }: { initial?: Song }) {
     } catch {
       setError("No pudimos conectarnos para guardar. Lo que escribiste sigue acá: probá de nuevo.");
     } finally {
-      setSaving(false);
+      // Si ya se está yendo a otra pantalla, el botón queda apagado: así un toque de más no
+      // crea la canción dos veces.
+      if (!navigating) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
+  }
+
+  // Descarta lo editado y carga la versión que guardó la otra persona.
+  async function reloadTheirs() {
+    if (!initial) return;
+    let fresh: Song | null = null;
+    const c = conflict?.current as Partial<Song> | undefined;
+    if (c && typeof c.title === "string" && typeof c.body === "string") fresh = c as Song;
+    if (!fresh) {
+      try {
+        const res = await fetch(`/api/songs/${initial.id}`);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.song) fresh = data.song as Song;
+        else
+          setError(
+            res.status === 404
+              ? "Esa canción ya no está (puede que la hayan mandado a la papelera)."
+              : (data.error ?? "No pudimos cargar la versión nueva. Probá de nuevo.")
+          );
+      } catch {
+        setError("No pudimos conectarnos para cargar la versión nueva. Probá de nuevo.");
+      }
+      if (!fresh) return;
+    }
+    const next = valuesFrom(fresh);
+    setValues(next);
+    setKeyCustom(!ALL_KEYS.includes(next.originalKey));
+    setBaseline(JSON.stringify(next));
+    setUpdatedAt(fresh.updatedAt);
+    setConflict(null);
+    setDuplicate(null);
+    setJunkDismissed(false);
+    setError(null);
+    clearDraft();
   }
 
   const previewLines = normalizePlainChordLines(body).slice(0, 6);
@@ -613,11 +696,35 @@ export default function SongForm({ initial }: { initial?: Song }) {
       {error && (
         <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
           {error}
+          {sessionExpired && (
+            <>
+              {" "}
+              <a
+                href={`/admin/login?next=${encodeURIComponent(
+                  initial ? `/admin/${initial.id}/editar` : "/admin/nueva"
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold underline"
+              >
+                Entrar en otra pestaña
+              </a>
+            </>
+          )}
         </p>
       )}
 
+      {conflict && initial && (
+        <ConflictNotice
+          what="canción"
+          busy={saving}
+          onOverwrite={() => void save("conflict")}
+          onReload={() => void reloadTheirs()}
+        />
+      )}
+
       {duplicate && (
-        <div className="rounded-xl bg-accent/20 px-3 py-3 text-sm text-mist">
+        <div role="alert" className="rounded-xl bg-accent/20 px-3 py-3 text-sm text-mist">
           <p>
             Ya existe una canción llamada &quot;{duplicate.title}&quot;.{" "}
             {initial ? "¿Querés guardar este cambio igual?" : "¿Querés cargarla igual?"}
@@ -626,7 +733,12 @@ export default function SongForm({ initial }: { initial?: Song }) {
             <a href={`/admin/${duplicate.id}/editar`} className="underline">
               Abrir la que ya existe
             </a>
-            <button type="button" onClick={() => void save(true)} className="font-semibold underline">
+            <button
+              type="button"
+              onClick={() => void save("duplicate")}
+              disabled={saving}
+              className="font-semibold underline disabled:opacity-60"
+            >
               Guardar igual
             </button>
           </div>

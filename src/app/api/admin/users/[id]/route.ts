@@ -1,6 +1,7 @@
 import { UUID_RE } from "@/lib/validation";
 import { NextRequest, NextResponse } from "next/server";
 import { isOwner } from "@/lib/session";
+import { INVALID_REQUEST, readJsonObject } from "@/lib/http";
 import { logAudit } from "@/lib/audit";
 import { deleteUser, getUserById, setUserPassword, validatePassword } from "@/lib/users";
 
@@ -19,12 +20,8 @@ export async function PUT(
     return NextResponse.json({ error: "No encontramos ese usuario." }, { status: 404 });
   }
 
-  let body: { password?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (!body) return NextResponse.json({ error: INVALID_REQUEST }, { status: 400 });
   if (typeof body.password !== "string") {
     return NextResponse.json({ error: "Falta la contraseña nueva." }, { status: 400 });
   }
