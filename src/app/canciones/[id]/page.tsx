@@ -75,11 +75,14 @@ export default async function SongPage({
   const initialSemitones =
     setSemitones && index !== undefined ? setSemitones[index] : undefined;
 
+  const powerId = first(sp.p);
+
   const setDividers = decodeDividers(first(sp.d), setIds?.length ?? 0);
 
   return (
     <SongViewer
       song={song}
+      powerId={inPower && powerId && UUID_RE.test(powerId) ? powerId : undefined}
       setIds={setIds}
       setSemitones={setSemitones}
       index={index}

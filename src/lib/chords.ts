@@ -256,6 +256,16 @@ export function toEnglishNotation(chord: string): string {
   return chord; // ya está en inglés o no se reconoce
 }
 
+/** ¿Es un acorde de verdad ("F#m7", "D/F#", "Lam")? Sirve para distinguirlo de "[Coro]" o "[x2]". */
+export function isChordName(text: string): boolean {
+  const parts = toEnglishNotation(text.trim()).split("/");
+  if (parts.length > 2) return false;
+  return parts.every((part, i) => {
+    const m = part.trim().match(ROOT_RE);
+    return m !== null && (i === 0 ? CHORD_SUFFIX_RE.test(m[3]) : m[3] === "");
+  });
+}
+
 export type ChordNotation = "en" | "latin";
 
 /**

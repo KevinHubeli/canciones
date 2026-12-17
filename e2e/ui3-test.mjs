@@ -8,7 +8,7 @@ await main("UI3", async () => {
   const owner = await loginOwner();
   const a = await makeSong(owner, "ui3 A");
   const b = await makeSong(owner, "ui3 B");
-  await makeSong(owner, "ui3 A"); // mismo título que A (force) => grupo de duplicadas
+  const a2 = await makeSong(owner, "ui3 A"); // mismo título que A (force) => grupo de duplicadas
 
   const uiUser = username("uiuser");
   onCleanup("usuario creado desde la UI", async () => {
@@ -63,18 +63,18 @@ await main("UI3", async () => {
   await shot(page, "ui-dupwarn");
 
   section("armador: último tono");
-  const past = await makePower(owner, "ui3 tonos", [a.id], { transpose: { [a.id]: 4 } });
+  const past = await makePower(owner, "ui3 tonos", [a.id, a2.id], { transpose: { [a.id]: 4, [a2.id]: 4 } });
   await page.goto(BASE + "/admin/powers/nuevo");
   await page.fill('input[placeholder^="Nombre del power"]', title("ui3 nuevo"));
-  await page.waitForSelector('button[aria-label="Agregar al power"]');
+  await page.waitForSelector('button[aria-label$="al power"]');
   await page.waitForTimeout(800);
   await page.fill('input[placeholder^="Buscar canción"]', a.title);
-  await page.waitForSelector(`li:has-text("${a.title}") button[aria-label="Agregar al power"]`, { timeout: 15000 });
-  await page.locator("li", { hasText: a.title }).last().locator('button[aria-label="Agregar al power"]').click();
+  await page.waitForSelector(`li:has-text("${a.title}") button[aria-label$="al power"]`, { timeout: 15000 });
+  await page.locator(`button[aria-label='Agregar "${a.title}" al power']`).last().click();
   await page.waitForSelector("text=Última vez");
   const hint = await page.locator("p", { hasText: "Última vez" }).first().innerText();
   ok("muestra 'Última vez' con el nombre del power", hint.includes(past.title), hint);
-  await page.locator('button[aria-label="Subir semitono"]').first().click();
+  await page.locator('button[aria-label^="Subir un semitono"]').first().click();
   ok("aparece 'usar ese' al cambiar el tono", (await page.locator('button:has-text("usar ese")').count()) === 1);
   await page.click('button:has-text("usar ese")');
   ok("'usar ese' vuelve al tono de la última vez", (await page.locator('button:has-text("usar ese")').count()) === 0);

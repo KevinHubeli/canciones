@@ -4,7 +4,7 @@
 //   POST /api/auth/password { current, next }  -> 200 si "current" es la clave vigente y "next" es válida (>= 8 caracteres)
 //                                                 4xx si "current" no coincide o "next" es inválida; 401 sin sesión
 //   GET  /api/admin/backup                     -> 200 con un JSON descargable, solo para el dueño (usuarios comunes y anónimos: 401/403)
-import { PASS, client, json, loginOwner, main, makeSong, makeUser, ok, section, title } from "./lib.mjs";
+import { PASS, USER, client, json, loginOwner, main, makeSong, makeUser, ok, section, title } from "./lib.mjs";
 
 await main("HTTP5", async () => {
   const owner = await loginOwner();
@@ -41,7 +41,7 @@ await main("HTTP5", async () => {
   ok("la clave vieja ya no entra", (await client().login(u.username, "clave-vieja-123")) === 401);
   ok("la clave nueva entra", (await client().login(u.username, "clave-nueva-456")) === 200);
 
-  r = await u.client.post("/api/auth/password", { current: "clave-nueva-456", next: "clave-nueva-456" });
+  r = await fresh.post("/api/auth/password", { current: "clave-nueva-456", next: "clave-nueva-456" });
   ok("clave nueva igual a la actual => 400", r.status === 400, `status ${r.status}`);
   // El dueño usa las variables de entorno: desde la app no se le cambia la clave (no toca nada).
   r = await owner.post("/api/auth/password", { current: PASS, next: "otra-clave-larga-99" });

@@ -14,6 +14,7 @@ import {
   songHref,
   type SongLinkContext,
 } from "@/lib/powerView";
+import LivePower from "@/components/LivePower";
 import PrecachePower from "@/components/PrecachePower";
 
 // generateMetadata y la página piden el mismo power: con cache() se lee una sola vez por pedido.
@@ -56,6 +57,7 @@ export default async function PublicPowerPage({
     ids: setlist.songs.map((s) => s.id),
     semitones: setlist.songs.map((s) => s.semitones),
     dividers: setlist.dividers,
+    powerId: setlist.id,
   };
   const serviceDate = formatServiceDate(setlist.serviceDate);
 
@@ -111,6 +113,7 @@ export default async function PublicPowerPage({
               <Play size={16} />
               Presentar desde el principio
             </Link>
+            <LivePower powerId={setlist.id} ctx={linkCtx} />
             <PrecachePower urls={buildPowerPrecacheUrls(linkCtx)} />
           </div>
           <ul className="flex flex-col gap-2 px-5 pb-10">

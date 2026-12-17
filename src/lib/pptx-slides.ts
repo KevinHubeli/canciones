@@ -1,3 +1,4 @@
+import { displayChord } from "@/lib/chords";
 import { mergeEntries } from "@/lib/dividers";
 import { paginateSong, type Run } from "@/lib/pptx-layout";
 import { getSongsByIds } from "@/lib/songs";
@@ -11,8 +12,34 @@ export type SongSlide = {
   index: number;
   count: number;
   fontSize: number;
+  columnsPerPage: 1 | 2;
+  /** Tono en el que se toca (ya transpuesto). */
+  keyLabel: string;
 };
 export type Slide = DividerSlide | SongSlide;
+
+/** Lo que va arriba a la derecha de cada hoja: "Tono G · 1/2". */
+export function songSlideInfo(slide: SongSlide): string {
+  const tone = slide.keyLabel ? `Tono ${slide.keyLabel}` : "";
+  return [tone, slide.count > 1 ? `${slide.index + 1}/${slide.count}` : ""].filter(Boolean).join(" · ");
+}
+
+/** Las hojas de una canción sola. */
+export function songSlides(
+  song: { title: string; body: string; originalKey: string },
+  semitones: number
+): SongSlide[] {
+  const { fontSize, columnsPerPage, pages } = paginateSong(song.body, semitones, song.originalKey);
+  const keyLabel = displayChord(song.originalKey, semitones, "en", song.originalKey);
+  return pages.map((page) => ({
+    kind: "song",
+    title: song.title,
+    keyLabel,
+    fontSize,
+    columnsPerPage,
+    ...page,
+  }));
+}
 
 /**
  * Las diapositivas de un power, en orden: un divisor es una diapositiva
@@ -40,10 +67,7 @@ export async function buildSlides(setlist: Setlist): Promise<Slide[]> {
     }
     const { song, semitones } = entry.song;
     if (!song) continue;
-    const { fontSize, pages } = paginateSong(song.body, semitones, song.originalKey);
-    for (const page of pages) {
-      slides.push({ kind: "song", title: song.title, fontSize, ...page });
-    }
+    slides.push(...songSlides(song, semitones));
   }
   return slides;
 }

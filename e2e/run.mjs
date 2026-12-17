@@ -28,6 +28,7 @@ const TESTS = [
   { file: "ui3-test.mjs", kind: "ui", label: "duplicadas, usuarios, último tono, vista previa" },
   { file: "intro-test.mjs", kind: "ui", label: "intro en texto plano cambia de tono" },
   { file: "ui4-test.mjs", kind: "ui", label: "basura al pegar, copiar power, divisores, historial" },
+  { file: "live-test.mjs", kind: "ui", label: "en vivo: el equipo sigue a quien dirige" },
   { file: "http-test6.mjs", kind: "http", label: "límite de intentos de login (429)" },
   { file: "sweep.mjs", kind: "sweep", when: "after", label: "barrido final" },
 ];

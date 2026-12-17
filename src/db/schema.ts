@@ -1,4 +1,4 @@
-import { date, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { bigint, date, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 export const songs = pgTable(
@@ -79,6 +79,20 @@ export const setlists = pgTable("setlists", {
 });
 
 export type SetlistRow = typeof setlists.$inferSelect;
+
+// "En vivo": la canción que se está tocando en un power, marcada por quien dirige.
+export const liveSessions = pgTable("live_sessions", {
+  setlistId: uuid("setlist_id")
+    .primaryKey()
+    .references(() => setlists.id, { onDelete: "cascade" }),
+  songId: uuid("song_id").notNull(),
+  // Nombre de quien dirige y su dispositivo (el mismo usuario puede tener dos abiertos).
+  leader: text("leader").notNull(),
+  leaderId: uuid("leader_id").notNull(),
+  // Crece con cada cambio: un aviso viejo que llega tarde no pisa a uno más nuevo.
+  seq: bigint("seq", { mode: "number" }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // Usuarios que pueden entrar al admin además del dueño (el de ADMIN_USER / ADMIN_PASSWORD).
 export const adminUsers = pgTable("admin_users", {

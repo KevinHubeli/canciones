@@ -86,7 +86,7 @@ export async function listSongs(params: {
     .select(summaryColumns)
     .from(songs)
     .where(where)
-    .orderBy(orderBy)
+    .orderBy(orderBy, asc(songs.id)) // id: con títulos repetidos, las páginas no se pisan
     .limit(params.limit + 1)
     .offset(params.offset);
 

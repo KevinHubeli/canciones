@@ -66,15 +66,15 @@ await main("UI4", async () => {
   section("presentar con divisores");
   await page.goto(BASE + `/powers/${orig.id}`);
   await page.click('a:has-text("Presentar desde el principio")');
-  await page.waitForSelector('button[aria-label="Empezar"]');
-  ok("al presentar aparece la pantalla de la sección", (await page.locator('button[aria-label="Empezar"]').innerText()).includes("ADORACIÓN"));
+  await page.waitForSelector('button[aria-label$="para empezar"]');
+  ok("al presentar aparece la pantalla de la sección", (await page.locator('button[aria-label$="para empezar"]').innerText()).includes("ADORACIÓN"));
   await shot(page, "section-intro");
-  await page.click('button[aria-label="Empezar"]');
-  ok("un toque la cierra", (await page.locator('button[aria-label="Empezar"]').count()) === 0);
+  await page.click('button[aria-label$="para empezar"]');
+  ok("un toque la cierra", (await page.locator('button[aria-label$="para empezar"]').count()) === 0);
   ok("el visor dice en qué sección está", (await page.locator("text=ADORACIÓN ·").count()) >= 1);
   await page.click('button[aria-label="Canción siguiente del power"]');
   await page.waitForURL(/i=1/);
-  ok("al pasar a la siguiente (sin divisor ahí) no hay pantalla", (await page.locator('button[aria-label="Empezar"]').count()) === 0);
+  ok("al pasar a la siguiente (sin divisor ahí) no hay pantalla", (await page.locator('button[aria-label$="para empezar"]').count()) === 0);
 
   // ---------- historial (pantalla) ----------
   section("historial");

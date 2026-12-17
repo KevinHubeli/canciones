@@ -27,7 +27,7 @@ await main("UI2", async () => {
   await page.waitForSelector(`ul li a:has-text("${a.title}")`, { timeout: 15000 });
   const titles = await page.locator("ul li a").allInnerTexts();
   ok("la búsqueda muestra las canciones de la última palabra", titles.some((t) => t.includes(a.title)) && titles.some((t) => t.includes(b.title)), JSON.stringify(titles.slice(0, 4)));
-  await input.fill(`${RUN} zzzzzz-no-existe-zzzz`);
+  await input.fill("qqxxwwkk-no-existe-jjvv");
   await page.waitForTimeout(1500);
   ok("una búsqueda sin resultados no deja la lista vieja", !(await page.locator("ul li a", { hasText: a.title }).count()));
 

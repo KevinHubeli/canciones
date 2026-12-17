@@ -10,6 +10,8 @@ export type SongLinkContext = {
   /** Semitonos de cada canción (mismo orden que ids). */
   semitones?: number[];
   dividers?: SetlistDivider[];
+  /** Id del power: con él, el visor puede seguir en vivo a quien dirige. */
+  powerId?: string;
 };
 
 /** Tope de URLs que se mandan al service worker para guardar sin conexión. */
@@ -25,6 +27,7 @@ export function songHref(ctx: SongLinkContext, index: number, forward = false): 
   const params = new URLSearchParams({ set: ctx.ids.join(","), i: String(index) });
   if (ctx.semitones) params.set("t", ctx.semitones.join(","));
   if (ctx.dividers && ctx.dividers.length > 0) params.set("d", encodeDividers(ctx.dividers));
+  if (ctx.powerId) params.set("p", ctx.powerId);
   if (forward) params.set("s", "1");
   return `/canciones/${ctx.ids[index]}?${params}`;
 }

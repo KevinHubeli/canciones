@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Song } from "@/lib/types";
@@ -12,11 +13,14 @@ import {
   type ChordNotation,
 } from "@/lib/chords";
 import ChordLine from "@/components/ChordLine";
+import LiveChip from "@/components/LiveChip";
 import FabMenu from "@/components/FabMenu";
 import ChordDiagramPopover from "@/components/ChordDiagramPopover";
 import { addRecentSong } from "@/lib/recentSongs";
 import { type SetlistDivider } from "@/lib/dividers";
-import { songHref } from "@/lib/powerView";
+import { songHref, type SongLinkContext } from "@/lib/powerView";
+import type { Setlist } from "@/lib/setlists";
+import { useLive } from "@/lib/useLive";
 import { useStoredString, writeStored } from "@/lib/useStoredString";
 import { keepScreenAwake } from "@/lib/wakeLock";
 import {
@@ -40,6 +44,7 @@ const NAV_COOLDOWN_MS = 600;
 
 export default function SongViewer({
   song,
+  powerId,
   setIds,
   setSemitones: powerSemitones,
   index,
@@ -48,6 +53,8 @@ export default function SongViewer({
   showDividerIntro = false,
 }: {
   song: Song;
+  /** Power desde el que se abrió (para el modo en vivo). */
+  powerId?: string;
   setIds?: string[];
   setSemitones?: number[];
   index?: number;
@@ -76,6 +83,9 @@ export default function SongViewer({
   const setCapo = (n: number) => setCapoRaw(clampCapo(n));
   const [wakeActive, setWakeActive] = useState(false);
   const lastNavRef = useRef(0);
+  const liveState = useLive(powerId, song.id);
+  const { role: liveRole, pause: pauseLive } = liveState;
+  const liveSongId = liveState.live?.songId;
   // Al avanzar a una canción que abre una sección ("ALABANZA", "OFRENDA"...) se
   // muestra primero una pantalla con el nombre; un toque la cierra.
   const sectionIntro =
@@ -98,6 +108,12 @@ export default function SongViewer({
   const [columnHeightPx, setColumnHeightPx] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
+
+  // Mismo armado de URL que la página del power (así coincide con lo guardado para uso sin conexión).
+  const linkCtx = useMemo<SongLinkContext>(
+    () => ({ ids: setIds ?? [], semitones: powerSemitones, dividers: setDividers, powerId }),
+    [setIds, powerSemitones, setDividers, powerId]
+  );
 
   const lines = useMemo(() => normalizePlainChordLines(song.body), [song.body]);
   const fontSizePx = TEXT_SIZES_PX[textSizeIndex];
@@ -242,9 +258,46 @@ export default function SongViewer({
     if (!setIds) return;
     const now = Date.now();
     if (now - lastNavRef.current < NAV_COOLDOWN_MS) return;
+    const href = songHref(linkCtx, newIndex, forward);
+    if (!href) return;
     lastNavRef.current = now;
-    goTo(router, setIds, powerSemitones, newIndex, setDividers, forward);
+    // Cambiar a mano mientras se sigue a alguien es querer mirar otra cosa: no se lo trae de vuelta.
+    if (liveRole === "following") pauseLive();
+    router.push(href);
   }
+
+  // Seguir a quien dirige: cuando pasa de canción, este celular también.
+  useEffect(() => {
+    if (liveRole !== "following" || !liveSongId || liveSongId === song.id) return;
+    const liveIndex = linkCtx.ids.indexOf(liveSongId);
+    // replace: el botón Atrás vuelve al power, no a cada canción que fue pasando.
+    if (liveIndex >= 0) {
+      router.replace(songHref(linkCtx, liveIndex)!);
+      return;
+    }
+    // El power cambió después de abrirlo acá (se agregó una canción): se pide el orden nuevo.
+    let cancelled = false;
+    fetch(`/api/setlists/${powerId}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { setlist?: Setlist } | null) => {
+        const setlist = data?.setlist;
+        if (cancelled || !setlist) return;
+        const fresh: SongLinkContext = {
+          ids: setlist.songs.map((s) => s.id),
+          semitones: setlist.songs.map((s) => s.semitones),
+          dividers: setlist.dividers,
+          powerId,
+        };
+        const href = songHref(fresh, fresh.ids.indexOf(liveSongId));
+        if (href) router.replace(href);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [liveRole, liveSongId, song.id, linkCtx, powerId, router]);
+
+  const nextHref = index !== undefined ? songHref(linkCtx, index + 1, liveRole !== "following") : null;
 
   // Deslizar para pasar de canción dentro de un power (solo en vertical: en
   // modo columnas el deslizar horizontal ya se usa para recorrer el texto).
@@ -321,6 +374,7 @@ export default function SongViewer({
           {diagramMode ? " · Tocá un acorde para ver el diagrama" : ""}
         </p>
         {capo > 0 && <p className="mt-0.5 text-xs font-medium text-chord-gold">{capoText}</p>}
+        {powerId && <LiveChip state={liveState} powerId={powerId} />}
         {notes && (
           <details className="mt-1 text-xs">
             <summary className="cursor-pointer select-none text-lilac-light">Notas de la canción</summary>
@@ -401,6 +455,9 @@ export default function SongViewer({
         wakeState={wakeActive ? "on" : "off"}
       />
 
+      {/* Deja cargada la canción que sigue: pasar de una a otra es instantáneo. */}
+      {nextHref && <Link href={nextHref} prefetch={true} aria-hidden tabIndex={-1} className="sr-only" />}
+
       {sectionIntro.length > 0 && !introDismissed && (
         <button
           type="button"
@@ -458,18 +515,4 @@ export default function SongViewer({
       )}
     </div>
   );
-}
-
-function goTo(
-  router: ReturnType<typeof useRouter>,
-  setIds: string[],
-  setSemitones: number[] | undefined,
-  newIndex: number,
-  setDividers: SetlistDivider[] = [],
-  forward = false
-) {
-  // Mismo armado de URL que la página del power (así coincide con lo guardado para uso sin conexión).
-  // Solo al avanzar se muestra la pantalla de la sección; al volver, no.
-  const href = songHref({ ids: setIds, semitones: setSemitones, dividers: setDividers }, newIndex, forward);
-  if (href) router.push(href);
 }

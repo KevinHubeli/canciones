@@ -1,4 +1,5 @@
 import {
+  isChordName,
   normalizePlainChordLines,
   parseSongLine,
   prefersFlats,
@@ -7,323 +8,415 @@ import {
   type ParsedChord,
 } from "@/lib/chords";
 
-export type Run = { text: string; options: { color: string; breakLine: boolean; bold?: boolean } };
+/**
+ * Un pedazo de texto con su color. `breakLine: false` quiere decir que el
+ * siguiente sigue en el mismo renglón ("INTRO  Am F C G"). `gap` es el
+ * espacio entre estrofas: un renglón vacío más bajo que los demás.
+ */
+export type Run = {
+  text: string;
+  options: { color: string; breakLine: boolean; bold?: boolean };
+  gap?: boolean;
+};
 
 export const CHORD_COLOR = "E4002B";
 export const LYRIC_COLOR = "111111";
+export const SECTION_COLOR = "6B6560";
 
 export const SLIDE_WIDTH_IN = 13.333;
 export const SLIDE_HEIGHT_IN = 7.5;
 export const MARGIN_X_IN = 0.5;
 export const COL_GAP_IN = 0.5;
-export const COL_TOP_IN = 0.95;
-export const COL_HEIGHT_IN = 6.3;
-export const COL_WIDTH_IN = (SLIDE_WIDTH_IN - MARGIN_X_IN * 2 - COL_GAP_IN) / 2;
+export const COL_TOP_IN = 0.9;
+export const COL_HEIGHT_IN = 6.4;
 
-export const LINE_HEIGHT_FACTOR = 1.25;
+export const LINE_HEIGHT_FACTOR = 1.2; // interlineado de Courier New en PowerPoint (medido: 1,13 a 1,2)
 export const CHAR_WIDTH_FACTOR = 0.6; // Courier New: cada carácter ocupa exactamente 0,6 del tamaño de letra
 
 // Un cuadro de texto de PowerPoint deja 0,1" a cada lado y 0,05" arriba y abajo
 // antes de empezar a escribir: ese espacio no se puede usar.
 export const TEXT_INSET_X_IN = 0.1;
 export const TEXT_INSET_Y_IN = 0.05;
-export const COL_WIDTH_PT = (COL_WIDTH_IN - TEXT_INSET_X_IN * 2) * 72;
 export const COL_HEIGHT_PT = (COL_HEIGHT_IN - TEXT_INSET_Y_IN * 2) * 72;
 
-// Fuente grande por defecto para canciones normales; para las muy largas se
-// va bajando (hasta el piso) con tal de que entren en MAX_PAGES_PER_SONG
-// hojas y, de ser posible, sin que ninguna línea se envuelva (si una línea
-// se envuelve, el acorde de arriba y la letra de abajo dejan de alinear,
-// porque cada uno es un párrafo que envuelve por su cuenta).
 export const MAX_FONT_SIZE = 28;
 export const MIN_FONT_SIZE = 12;
-// Lo normal es que una canción entre en 2 hojas. Si para eso la letra tendría
-// que quedar más chica que COMFORTABLE_FONT_SIZE, se permite una tercera hoja
-// (hasta MAX_PAGES_PER_SONG) antes que achicar la letra.
-export const PREFERRED_PAGES_PER_SONG = 2;
 export const MAX_PAGES_PER_SONG = 3;
-export const COMFORTABLE_FONT_SIZE = 16;
+/** Alto del espacio entre estrofas, en renglones. */
+export const STANZA_GAP = 0.5;
 
-// Compatibilidad: tamaño "de referencia" para vistas previas simples.
-export const FONT_SIZE = MAX_FONT_SIZE;
-export const LINE_HEIGHT_PT = FONT_SIZE * LINE_HEIGHT_FACTOR;
-export const CHAR_WIDTH_PT = FONT_SIZE * CHAR_WIDTH_FACTOR;
-export const LINES_PER_COLUMN = linesPerColumnAt(FONT_SIZE);
-
-// Las líneas de letra más largas que esto se cortan al medio (en el espacio
-// más cercano a la mitad, para no partir una palabra) antes de armar el par
-// acorde/letra. Sin este corte, una línea muy larga termina envolviéndose
-// sola dentro de la columna y el acorde de arriba (que es un párrafo aparte)
-// se desalinea de la palabra que le corresponde.
-const MAX_LINE_CHARS = 48;
-
-/** Inversa de parseSongLine: vuelve a poner los "[Acorde]" en su lugar. */
-function reconstructRawLine(lyrics: string, chords: ParsedChord[]): string {
-  let raw = "";
-  let cursor = 0;
-  for (const c of [...chords].sort((a, b) => a.index - b.index)) {
-    raw += lyrics.slice(cursor, c.index) + `[${c.chord}]`;
-    cursor = c.index;
-  }
-  raw += lyrics.slice(cursor);
-  return raw;
+/** Ancho de cada columna según cuántas haya en la hoja. */
+export function columnWidthIn(columnsPerPage: number): number {
+  return (SLIDE_WIDTH_IN - MARGIN_X_IN * 2 - COL_GAP_IN * (columnsPerPage - 1)) / columnsPerPage;
 }
 
-/**
- * Si la letra de una línea supera MAX_LINE_CHARS, la corta en dos en el
- * espacio más cercano a la mitad (sin partir palabras), repartiendo los
- * acordes según a qué mitad les toca y reindexándolos. Se aplica de forma
- * recursiva por si alguna mitad sigue siendo demasiado larga.
- */
-function splitLongRawLine(raw: string, maxChars = MAX_LINE_CHARS): string[] {
-  const { lyrics, chords } = parseSongLine(raw);
-  if (lyrics.length <= maxChars) return [raw];
-
-  const mid = Math.floor(lyrics.length / 2);
-  let splitAt = -1;
-  for (let offset = 0; offset < lyrics.length; offset++) {
-    const left = mid - offset;
-    const right = mid + offset;
-    if (left > 0 && lyrics[left] === " ") {
-      splitAt = left;
-      break;
-    }
-    if (right < lyrics.length && lyrics[right] === " ") {
-      splitAt = right;
-      break;
-    }
-  }
-  if (splitAt === -1) splitAt = mid; // no hay ningún espacio: corte a la fuerza (caso raro)
-
-  const firstLyricsRaw = lyrics.slice(0, splitAt);
-  const secondLyricsRaw = lyrics.slice(splitAt);
-  const firstLyrics = firstLyricsRaw.trimEnd();
-  const secondLyrics = secondLyricsRaw.trimStart();
-  const trimmedLeadingSpaces = secondLyricsRaw.length - secondLyrics.length;
-
-  const firstChords = chords.filter((c) => c.index <= splitAt);
-  const secondChords = chords
-    .filter((c) => c.index > splitAt)
-    .map((c) => ({ ...c, index: Math.max(0, c.index - splitAt - trimmedLeadingSpaces) }));
-
-  const firstRaw = reconstructRawLine(firstLyrics, firstChords);
-  const secondRaw = reconstructRawLine(secondLyrics, secondChords);
-
-  return [...splitLongRawLine(firstRaw, maxChars), ...splitLongRawLine(secondRaw, maxChars)];
-}
-
-/**
- * Convierte el texto de una canción ("[Am]Cantaré") en bloques: cada bloque
- * es un par acorde/letra (el acorde va en su propia línea, ubicado con
- * espacios sobre la palabra de abajo) o una línea suelta. Las líneas en
- * blanco del original quedan como bloques vacíos (separador entre estrofas).
- * Las líneas de letra muy largas se cortan al medio (ver splitLongRawLine).
- * Un bloque nunca se parte al paginar: el acorde siempre queda con su letra.
- */
-export function buildBlocks(
-  body: string,
-  semitones: number,
-  maxChars = MAX_LINE_CHARS,
-  originalKey?: string
-): Run[][] {
-  // Con el tono original, los tonos bemol se escriben con bemoles (Bb, Eb, Ab).
-  const flats = originalKey ? prefersFlats(originalKey, semitones) : undefined;
-  const blocks: Run[][] = [];
-  for (const originalRaw of normalizePlainChordLines(body)) {
-    for (const raw of splitLongRawLine(originalRaw, maxChars)) {
-      const { lyrics, chords } = parseSongLine(raw);
-      const block: Run[] = [];
-      if (chords.length > 0) {
-        const named = chords.map((c) => ({ ...c, chord: transposeChord(toEnglishNotation(c.chord), semitones, flats) }));
-        let chordLine: string;
-        if (!lyrics.trim()) {
-          // Línea solo de acordes (ej. intro): sin letra abajo para alinear,
-          // así que no hace falta conservar los espacios anchos del original.
-          chordLine = named.map((c) => c.chord).join(" ");
-        } else {
-          chordLine = "";
-          for (const c of [...named].sort((a, b) => a.index - b.index)) {
-            const target = Math.max(c.index, chordLine.length + (chordLine.length > 0 ? 1 : 0));
-            chordLine += " ".repeat(target - chordLine.length) + c.chord;
-          }
-        }
-        block.push({ text: chordLine, options: { color: CHORD_COLOR, breakLine: true, bold: true } });
-      }
-      if (lyrics.trim() || chords.length === 0) {
-        block.push({ text: lyrics || " ", options: { color: LYRIC_COLOR, breakLine: true } });
-      }
-      blocks.push(block);
-    }
-  }
-  return blocks;
-}
-
-export function buildRuns(
-  body: string,
-  semitones: number,
-  maxChars = MAX_LINE_CHARS,
-  originalKey?: string
-): Run[] {
-  return buildBlocks(body, semitones, maxChars, originalKey).flat();
-}
-
-function isBlankBlock(block: Run[]): boolean {
-  return block.length === 1 && !block[0].text.trim();
+/** Cuántos caracteres de Courier New entran en el ancho de una columna a ese tamaño. */
+export function charsPerLineAt(fontSize: number, columnsPerPage = 2): number {
+  const widthPt = (columnWidthIn(columnsPerPage) - TEXT_INSET_X_IN * 2) * 72;
+  return Math.max(8, Math.floor(widthPt / (fontSize * CHAR_WIDTH_FACTOR)));
 }
 
 export function linesPerColumnAt(fontSize: number): number {
-  const lineHeightPt = fontSize * LINE_HEIGHT_FACTOR;
-  return Math.max(1, Math.floor(COL_HEIGHT_PT / lineHeightPt));
+  return Math.max(2, Math.floor(COL_HEIGHT_PT / (fontSize * LINE_HEIGHT_FACTOR)));
 }
 
-export function wrappedLineCountAt(text: string, fontSize: number): number {
-  const charWidthPt = fontSize * CHAR_WIDTH_FACTOR;
-  return Math.max(1, Math.ceil((text.length * charWidthPt) / COL_WIDTH_PT));
+// ---------------------------------------------------------------------------
+// De texto a renglones
+// ---------------------------------------------------------------------------
+
+type SongLine =
+  | { kind: "blank" }
+  | { kind: "section"; label: string; chords: string[] }
+  | { kind: "text"; lyrics: string; chords: ParsedChord[] };
+
+// "CORO", "Pre coro:", "Puente 2", "Verso II (x2)", "CORO x2"... solos en su renglón.
+const SECTION_RE =
+  /^[\s/\-*]*((?:intro(?:ducci[oó]n)?|versos?|estrofas?|pre\s*-?\s*(?:coro|chorus)|(?:post|sub)\s*-?\s*coro|coros?|estribillo|refr[aá]n|puente|bridge|chorus|verse|final|outro|ending|interludio|instrumental|solo|tag|vamp)\s*(?:\d{1,2}|[IVX]{1,4})?\s*(?:\([^)]*\)|x\s*\d+|\d+\s*x)?)[\s:.\-]*$/i;
+
+function sectionLabel(text: string): string | null {
+  const m = text.match(SECTION_RE);
+  return m ? m[1].replace(/([a-z])(\d)/i, "$1 $2").replace(/\s+/g, " ").trim().toUpperCase() : null;
 }
 
-export function wrappedLineCount(text: string): number {
-  return wrappedLineCountAt(text, FONT_SIZE);
+/** Lee un renglón del cuerpo y lo deja limpio: sin sangría, con los acordes reales separados de los rótulos. */
+function readLine(raw: string): SongLine[] {
+  // "[Puente] Cantaré": el rótulo va en su propio renglón.
+  const tag = raw.match(/^\s*\[([^\]]+)\](.*)$/);
+  const tagLabel = tag && sectionLabel(tag[1]);
+  if (tagLabel && tag[2].trim()) {
+    return [{ kind: "section", label: tagLabel, chords: [] }, ...readLine(tag[2])];
+  }
+
+  const parsed = parseSongLine(raw);
+  let lyrics = "";
+  let cursor = 0;
+  const chords: ParsedChord[] = [];
+  for (const c of parsed.chords) {
+    lyrics += parsed.lyrics.slice(cursor, c.index);
+    cursor = c.index;
+    // "[F - E7]" son dos acordes; "[Pre coro]" o "[x2]" no son acordes sino texto.
+    const names = c.chord.split(/\s*[-–,|]\s*|\s+/).filter(Boolean);
+    if (names.length > 0 && names.every(isChordName)) {
+      for (const chord of names) chords.push({ index: lyrics.length, chord });
+    } else {
+      lyrics += sectionLabel(c.chord) ? c.chord : `(${c.chord})`;
+    }
+  }
+  lyrics += parsed.lyrics.slice(cursor);
+
+  // La sangría del original solo corre la letra: se saca, y los acordes se corren con ella.
+  const indent = lyrics.length - lyrics.trimStart().length;
+  lyrics = lyrics.trim();
+  if (!lyrics && chords.length === 0) return [{ kind: "blank" }];
+
+  const label = sectionLabel(lyrics);
+  if (label) return [{ kind: "section", label, chords: chords.map((c) => c.chord) }];
+  return [{
+    kind: "text",
+    lyrics,
+    // Un acorde puesto mucho después del final de la letra se arrima a la última palabra.
+    chords: chords.map((c) => ({
+      ...c,
+      index: Math.min(Math.max(0, c.index - indent), lyrics.length + 1),
+    })),
+  }];
 }
 
-function blockLinesAt(block: Run[], fontSize: number): number {
-  return block.reduce((sum, r) => sum + wrappedLineCountAt(r.text, fontSize), 0);
+type TextLine = { lyrics: string; chords: ParsedChord[] };
+
+/**
+ * Ubica los acordes con espacios sobre su sílaba. Si dos acordes no entran uno
+ * al lado del otro y el segundo cae al comienzo de una palabra, se separa la
+ * letra para que siga alineado; en el medio de una palabra se corre el acorde.
+ */
+function alignPair({ lyrics, chords }: TextLine): { chordLine: string; lyricLine: string } {
+  if (!lyrics) return { chordLine: chords.map((c) => c.chord).join("  "), lyricLine: "" };
+  let chordLine = "";
+  let lyricLine = lyrics;
+  let shift = 0;
+  for (const c of chords) {
+    const free = chordLine.length > 0 ? chordLine.length + 1 : 0;
+    let at = c.index + shift;
+    if (at < free) {
+      if (at < lyricLine.length && lyricLine[at - 1] === " ") {
+        lyricLine = lyricLine.slice(0, at) + " ".repeat(free - at) + lyricLine.slice(at);
+        shift += free - at;
+      }
+      at = free;
+    }
+    chordLine = chordLine.padEnd(at) + c.chord;
+  }
+  return { chordLine, lyricLine };
+}
+
+function lineWidth(line: TextLine): number {
+  const { chordLine, lyricLine } = alignPair(line);
+  return Math.max(chordLine.length, lyricLine.length);
+}
+
+/** Parte en dos en `at`; el acorde que cae justo en el corte va con la palabra que sigue. */
+function cutAt(line: TextLine, at: number): [TextLine, TextLine] {
+  const rest = line.lyrics.slice(at);
+  const skipped = rest.length - rest.trimStart().length;
+  return [
+    { lyrics: line.lyrics.slice(0, at).trimEnd(), chords: line.chords.filter((c) => c.index < at) },
+    {
+      lyrics: rest.trimStart(),
+      chords: line.chords
+        .filter((c) => c.index >= at)
+        .map((c) => ({ ...c, index: Math.max(0, c.index - at - skipped) })),
+    },
+  ];
 }
 
 /**
- * Reparte los bloques de una canción en columnas de a lo sumo
- * linesPerColumn líneas (contando el wrap de las más largas), para un tamaño
- * de fuente dado. El contenido fluye de forma continua (como un diario a dos
- * columnas), pero un bloque (acorde + su letra) nunca se parte entre
- * columnas. Las líneas en blanco no se dejan ni al principio ni al final de
- * una columna.
+ * Parte un renglón que no entra en `max` caracteres (contando también los
+ * acordes), en la menor cantidad de pedazos parejos y, si se puede, después de
+ * una coma o un punto. Nunca corta una palabra salvo que sola ya no entre.
  */
-export function paginateBlocksAt(blocks: Run[][], fontSize: number): Run[][] {
-  const linesPerColumn = linesPerColumnAt(fontSize);
-  const columns: Run[][][] = [];
-  let current: Run[][] = [];
-  let currentLines = 0;
+function splitLine(line: TextLine, max: number): TextLine[] {
+  const width = lineWidth(line);
+  if (width <= max) return [line];
+  const { lyrics, chords } = line;
 
-  const closeColumn = () => {
-    while (current.length > 0 && isBlankBlock(current[current.length - 1])) current.pop();
-    if (current.length > 0) columns.push(current);
-    current = [];
-    currentLines = 0;
-  };
-
-  for (const block of blocks) {
-    const blank = isBlankBlock(block);
-    if (blank && current.length === 0) continue;
-    const lines = blockLinesAt(block, fontSize);
-    if (current.length > 0 && currentLines + lines > linesPerColumn) {
-      closeColumn();
-      if (blank) continue;
+  if (!lyrics) {
+    const rows: TextLine[] = [];
+    let row: ParsedChord[] = [];
+    for (const c of chords) {
+      if (row.length > 0 && lineWidth({ lyrics, chords: [...row, c] }) > max) {
+        rows.push({ lyrics, chords: row });
+        row = [];
+      }
+      row.push(c);
     }
-    current.push(block);
-    currentLines += lines;
+    return [...rows, { lyrics, chords: row }];
   }
-  closeColumn();
-  return columns.length > 0 ? columns.map((c) => c.flat()) : [[]];
+
+  const ideal = lyrics.length / Math.ceil(width / max);
+  let best = -1;
+  let bestCost = Infinity;
+  for (let i = 1; i < lyrics.length; i++) {
+    if (lyrics[i] !== " " || lyrics[i - 1] === " ") continue;
+    const tooLong = i > max ? 1000 + i : 0;
+    const punctuation = /[,.;:!?)]/.test(lyrics[i - 1]) ? 6 : 0;
+    const cost = Math.abs(i - ideal) - punctuation + tooLong;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = i;
+    }
+  }
+  if (best === -1) {
+    // Una sola palabra: si lo que sobra son acordes, van en su propio renglón.
+    if (lyrics.length <= max) {
+      const inside = chords.filter((c) => c.index < lyrics.length);
+      const after = chords.filter((c) => c.index >= lyrics.length);
+      if (after.length === 0 || lineWidth({ lyrics, chords: inside }) > max) return [line];
+      return [{ lyrics, chords: inside }, ...splitLine({ lyrics: "", chords: after }, max)];
+    }
+    best = max;
+  }
+  const [first, second] = cutAt(line, best);
+  return [...splitLine(first, max), ...splitLine(second, max)];
 }
 
-export function chunkPairs<T>(items: T[]): T[][] {
-  const pairs: T[][] = [];
-  for (let i = 0; i < items.length; i += 2) pairs.push(items.slice(i, i + 2));
-  return pairs;
+// ---------------------------------------------------------------------------
+// De renglones a bloques y estrofas
+// ---------------------------------------------------------------------------
+
+/** Lo que nunca se separa al paginar: un acorde con su letra, o un rótulo con lo que sigue. */
+type Block = Run[];
+type Stanza = Block[];
+
+const run = (text: string, color: string, breakLine = true): Run => ({
+  text,
+  options: { color, breakLine, bold: true },
+});
+
+export function lineCount(runs: Run[]): number {
+  return runs.reduce((n, r) => n + (r.gap ? STANZA_GAP : r.options.breakLine ? 1 : 0), 0);
+}
+
+function textBlock(line: TextLine): Block {
+  const { chordLine, lyricLine } = alignPair(line);
+  const block: Block = [];
+  if (chordLine) block.push(run(chordLine, CHORD_COLOR));
+  if (lyricLine) block.push(run(lyricLine, LYRIC_COLOR));
+  return block;
+}
+
+function sectionBlock(label: string, chords: string[], max: number): Block {
+  if (chords.length === 0) return [run(label, SECTION_COLOR)];
+  const inline = chords.join("  ");
+  if (label.length + 2 + inline.length <= max) {
+    return [run(`${label}  `, SECTION_COLOR, false), run(inline, CHORD_COLOR)];
+  }
+  const rows = splitLine({ lyrics: "", chords: chords.map((chord) => ({ index: 0, chord })) }, max);
+  return [run(label, SECTION_COLOR), ...rows.flatMap(textBlock)];
+}
+
+type Parsed = { lines: SongLine[]; textLines: number };
+
+function parseBody(body: string, semitones: number, originalKey?: string): Parsed {
+  // Con el tono original, los tonos bemol se escriben con bemoles (Bb, Eb, Ab).
+  const flats = originalKey ? prefersFlats(originalKey, semitones) : undefined;
+  const named = (chord: string) => transposeChord(toEnglishNotation(chord), semitones, flats);
+  const lines = normalizePlainChordLines(body)
+    .flatMap(readLine)
+    .map((l): SongLine => {
+      if (l.kind === "section") return { ...l, chords: l.chords.map(named) };
+      if (l.kind === "text") return { ...l, chords: l.chords.map((c) => ({ ...c, chord: named(c.chord) })) };
+      return l;
+    });
+  return { lines, textLines: Math.max(1, lines.filter((l) => l.kind === "text").length) };
+}
+
+/** Arma las estrofas cortando los renglones a `max` caracteres. `splits` = cuántos cortes hicieron falta. */
+function buildStanzas(lines: SongLine[], max: number): { stanzas: Stanza[]; splits: number } {
+  const stanzas: Stanza[] = [];
+  let current: Stanza = [];
+  const heading: Block = []; // rótulo que espera a su primer renglón
+  let splits = 0;
+  const close = () => {
+    if (current.length > 0) stanzas.push(current);
+    current = [];
+  };
+  for (const line of lines) {
+    if (line.kind === "blank") {
+      // Un renglón vacío entre "CORO" y su letra no los separa.
+      close();
+    } else if (line.kind === "section") {
+      close();
+      const block = sectionBlock(line.label, line.chords, max);
+      if (line.chords.length > 0) current.push([...heading.splice(0), ...block]);
+      else heading.push(...block);
+    } else {
+      const pieces = splitLine(line, max);
+      splits += pieces.length - 1;
+      for (const piece of pieces) current.push([...heading.splice(0), ...textBlock(piece)]);
+    }
+  }
+  if (heading.length > 0) current.push(heading.splice(0));
+  close();
+  return { stanzas, splits };
+}
+
+/** Todos los renglones de una canción, sin paginar (para comprobar que no se pierda nada). */
+export function buildRuns(body: string, semitones: number, maxChars = 48, originalKey?: string): Run[] {
+  return buildStanzas(parseBody(body, semitones, originalKey).lines, maxChars).stanzas.flat(2);
+}
+
+// ---------------------------------------------------------------------------
+// De estrofas a columnas
+// ---------------------------------------------------------------------------
+
+/**
+ * Reparte las estrofas en columnas de `capacity` renglones. Con `keepWhole`,
+ * una estrofa que no entra en lo que queda pasa entera a la columna siguiente;
+ * si no, se parte (nunca dejando un solo renglón de un lado). `broken` = cuántas
+ * quedaron partidas.
+ */
+function fillColumns(
+  stanzas: Stanza[],
+  capacity: number,
+  keepWhole: boolean
+): { columns: Run[][]; broken: number } {
+  const columns: Run[][] = [];
+  let column: Run[] = [];
+  let broken = 0;
+  const next = () => {
+    if (column.length > 0) columns.push(column);
+    column = [];
+  };
+  const room = () => capacity - (column.length > 0 ? lineCount(column) + STANZA_GAP : 0);
+  const add = (blocks: Stanza) => {
+    if (column.length > 0) {
+      column.push({ text: " ", options: { color: LYRIC_COLOR, breakLine: true }, gap: true });
+    }
+    column.push(...blocks.flat());
+  };
+
+  for (const stanza of stanzas) {
+    const height = lineCount(stanza.flat());
+    if (height > room() && keepWhole && height <= capacity) next();
+    let rest = stanza;
+    while (rest.length > 0) {
+      let fit = 0;
+      for (let used = 0; fit < rest.length; fit++) {
+        used += lineCount(rest[fit]);
+        if (used > room()) break;
+      }
+      if (fit < rest.length) {
+        if (rest.length - fit === 1 && fit >= 3) fit--;
+        if (fit <= 1 && column.length > 0) {
+          next();
+          continue;
+        }
+        fit = Math.max(1, fit); // un bloque más alto que la columna va solo igual
+        broken++;
+      }
+      add(rest.slice(0, fit));
+      rest = rest.slice(fit);
+      if (rest.length > 0) next();
+    }
+  }
+  next();
+  return { columns: columns.length > 0 ? columns : [[]], broken };
 }
 
 export type SongPage = { columns: Run[][]; index: number; count: number };
 export type SongLayout = {
   fontSize: number;
-  /** Largo máximo (en caracteres) con el que se cortaron las líneas de letra. */
+  columnsPerPage: 1 | 2;
+  /** Largo máximo (en caracteres) con el que se cortaron los renglones. */
   maxChars: number;
   pages: SongPage[];
 };
 
-/** Cuántos caracteres de Courier New entran en el ancho de una columna a ese tamaño. */
-export function charsPerLineAt(fontSize: number): number {
-  return Math.max(8, Math.floor(COL_WIDTH_PT / (fontSize * CHAR_WIDTH_FACTOR)));
-}
-
-type Candidate = { fontSize: number; maxChars: number; blocks: Run[][]; columns: Run[][]; pages: number };
-
-type BlocksFor = (maxChars: number) => Run[][];
-
-function candidateAt(blocksFor: BlocksFor, fontSize: number, maxChars: number): Candidate {
-  const blocks = blocksFor(maxChars);
-  const columns = paginateBlocksAt(blocks, fontSize);
-  return { fontSize, maxChars, blocks, columns, pages: Math.ceil(columns.length / 2) };
-}
-
-const noWrapAt = (c: Candidate) =>
-  c.blocks.every((block) => block.every((r) => wrappedLineCountAt(r.text, c.fontSize) === 1));
+// Cuánto tamaño de letra (en puntos) vale la pena resignar para evitar cada cosa.
+const PAGE_COST = 5;
+const SPLIT_COST = 14; // si se cortaran todos los renglones
+const BROKEN_STANZA_COST = 3;
+const ONE_COLUMN_COST = 1;
+const SMALL_FONT = 18; // por debajo cuesta leer desde lejos: cada punto vale doble
 
 /**
- * Elige el tamaño de letra más grande que se pueda leer cómodo, en este orden:
- *  1. Con las líneas como vienen (solo se cortan las de más de 48 caracteres),
- *     sin que ninguna se envuelva, en 2 hojas y sin bajar de COMFORTABLE_FONT_SIZE.
- *  2. Si no, cortando las líneas largas según el tamaño de letra (así una
- *     línea de 45 caracteres no obliga a usar letra chica). Se prefiere el
- *     tamaño más grande que no pase del doble de renglones que el original
- *     (primero en 2 hojas y recién después en 3); si ni así entra, sin ese límite.
- *  3. Como último recurso, letra más chica (hasta MIN_FONT_SIZE), en 3 hojas.
- * Cortar una línea la parte en dos renglones; el acorde queda con su pedazo de letra.
+ * Arma las hojas de una canción. Prueba todos los tamaños de letra, en una y
+ * dos columnas, y se queda con la mejor combinación: letra grande, pero sin
+ * cortar versos, sin partir estrofas y sin sumar hojas de más.
  */
-const SPLIT_GROWTH_STEPS = [2, Infinity];
-
-function chooseLayout(body: string, semitones: number, originalKey?: string): Candidate {
-  // Los bloques solo dependen de maxChars, no del tamaño de letra: se arman una
-  // sola vez por valor (varios tamaños seguidos comparten el mismo corte de líneas).
-  const cache = new Map<number, Run[][]>();
-  const blocksFor: BlocksFor = (maxChars) => {
-    let blocks = cache.get(maxChars);
-    if (!blocks) {
-      blocks = buildBlocks(body, semitones, maxChars, originalKey);
-      cache.set(maxChars, blocks);
-    }
-    return blocks;
-  };
-  const fontSizes = (from: number, to: number) =>
-    Array.from({ length: Math.max(0, from - to + 1) }, (_, i) => from - i);
-
-  // 1) líneas intactas
-  for (const fontSize of fontSizes(MAX_FONT_SIZE, COMFORTABLE_FONT_SIZE)) {
-    const c = candidateAt(blocksFor, fontSize, MAX_LINE_CHARS);
-    if (c.pages <= PREFERRED_PAGES_PER_SONG && noWrapAt(c)) return c;
-  }
-
-  // 2) cortando según el tamaño de letra
-  const originalLines = Math.max(1, blocksFor(Infinity).length);
-  const comfortable = fontSizes(MAX_FONT_SIZE, COMFORTABLE_FONT_SIZE).map((fontSize) =>
-    candidateAt(blocksFor, fontSize, charsPerLineAt(fontSize))
-  );
-  for (const growth of SPLIT_GROWTH_STEPS) {
-    for (const maxPages of [PREFERRED_PAGES_PER_SONG, MAX_PAGES_PER_SONG]) {
-      const found = comfortable.find(
-        (c) => c.pages <= maxPages && c.blocks.length / originalLines <= growth
-      );
-      if (found) return found;
-    }
-  }
-
-  // 3) letra más chica
-  let last = comfortable[comfortable.length - 1];
-  for (const fontSize of fontSizes(COMFORTABLE_FONT_SIZE - 1, MIN_FONT_SIZE)) {
-    const c = candidateAt(blocksFor, fontSize, charsPerLineAt(fontSize));
-    if (c.pages <= MAX_PAGES_PER_SONG) return c;
-    last = c;
-  }
-  return last;
-}
-
-/** Arma las páginas (de a 2 columnas) para una canción completa, con el
- * tamaño de letra más grande que respeta el máximo de hojas por canción. */
 export function paginateSong(body: string, semitones: number, originalKey?: string): SongLayout {
-  const { fontSize, maxChars, columns } = chooseLayout(body, semitones, originalKey);
-  const pages = chunkPairs(columns);
+  const { lines, textLines } = parseBody(body, semitones, originalKey);
+  let best: { score: number; layout: Omit<SongLayout, "pages">; columns: Run[][] } | null = null;
+  for (const columnsPerPage of [2, 1] as const) {
+    for (let fontSize = MAX_FONT_SIZE; fontSize >= MIN_FONT_SIZE; fontSize--) {
+      const maxChars = charsPerLineAt(fontSize, columnsPerPage);
+      const { stanzas, splits } = buildStanzas(lines, maxChars);
+      for (const keepWhole of [true, false]) {
+        const { columns, broken } = fillColumns(stanzas, linesPerColumnAt(fontSize), keepWhole);
+        const pages = Math.ceil(columns.length / columnsPerPage);
+        const score =
+          fontSize -
+          Math.max(0, SMALL_FONT - fontSize) -
+          PAGE_COST * (pages - 1) -
+          (pages > MAX_PAGES_PER_SONG ? 100 * (pages - MAX_PAGES_PER_SONG) : 0) -
+          SPLIT_COST * Math.min(1, splits / textLines) -
+          BROKEN_STANZA_COST * broken -
+          (columnsPerPage === 1 ? ONE_COLUMN_COST : 0);
+        if (!best || score > best.score) {
+          best = { score, layout: { fontSize, columnsPerPage, maxChars }, columns };
+        }
+      }
+    }
+  }
+  const { layout, columns } = best!;
+  const count = Math.ceil(columns.length / layout.columnsPerPage);
   return {
-    fontSize,
-    maxChars,
-    pages: pages.map((cols, idx) => ({ columns: cols, index: idx, count: pages.length })),
+    ...layout,
+    pages: Array.from({ length: count }, (_, index) => ({
+      columns: columns.slice(index * layout.columnsPerPage, (index + 1) * layout.columnsPerPage),
+      index,
+      count,
+    })),
   };
 }
 

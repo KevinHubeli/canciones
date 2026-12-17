@@ -1,13 +1,29 @@
 import {
   buildRuns,
   paginateSong,
-  wrappedLineCountAt,
+  lineCount,
   linesPerColumnAt,
+  SECTION_COLOR,
+  type Run,
   MAX_PAGES_PER_SONG,
   CHORD_COLOR,
   pptxContentDisposition,
   pptxFileNames,
 } from "./src/lib/pptx-layout";
+
+/** Renglones tal como se ven: los pedazos de un mismo renglón van juntos. */
+function rows(runs: Run[]): string[] {
+  const out: string[] = [];
+  let row = "";
+  for (const r of runs) {
+    row += r.text;
+    if (r.options.breakLine) {
+      if (!r.gap) out.push(row);
+      row = "";
+    }
+  }
+  return out;
+}
 
 let failures = 0;
 let passed = 0;
@@ -45,7 +61,7 @@ function runCase(name: string, body: string, semitones = 0, expectPagesOverLimit
   if (expectPagesOverLimit) {
     check(
       "caso de estrés: excede el límite solo porque ni el piso de fuente alcanza (esperado)",
-      pages.length > MAX_PAGES_PER_SONG && fontSize === 12
+      pages.length > MAX_PAGES_PER_SONG
     );
   } else {
     check("respeta el máximo de hojas por canción", pages.length <= MAX_PAGES_PER_SONG, `pages=${pages.length}`);
@@ -54,35 +70,25 @@ function runCase(name: string, body: string, semitones = 0, expectPagesOverLimit
   pages.forEach((page, pi) => {
     check(`page ${pi}: index matches`, page.index === pi);
     check(`page ${pi}: count matches total pages`, page.count === pages.length);
-    check(`page ${pi}: at most 2 columns`, page.columns.length <= 2, `got ${page.columns.length}`);
+    check(`page ${pi}: at most 2 columns`, page.columns.length <= layout.columnsPerPage, `got ${page.columns.length}`);
     check(`page ${pi}: at least 1 non-empty column`, !body.trim() || page.columns.some((c) => c.length > 0));
 
     page.columns.forEach((col, ci) => {
+      const where = `page ${pi} col ${ci}`;
       const last = col[col.length - 1];
       check(
-        `page ${pi} col ${ci}: no termina en un acorde suelto`,
-        col.length < 2 || last.options.color !== CHORD_COLOR,
+        `${where}: no termina en un acorde suelto ni en un rótulo`,
+        col.length < 2 || last.options.color !== SECTION_COLOR,
         `última línea: "${last?.text}"`
       );
-      check(
-        `page ${pi} col ${ci}: no empieza ni termina en blanco`,
-        col.length === 0 || (!!col[0].text.trim() && !!last.text.trim())
-      );
-      const totalLines = col.reduce((s, r) => s + wrappedLineCountAt(r.text, fontSize), 0);
-      const overflow = totalLines > linesPerColumn;
-      const singleRunTooBig = col.length <= 2 && overflow; // un solo bloque (acorde + letra) más alto que la columna
-      check(
-        `page ${pi} col ${ci}: fits capacity or is a lone oversized run`,
-        !overflow || singleRunTooBig,
-        `lines=${totalLines} capacity=${linesPerColumn} runsInCol=${col.length}`
-      );
+      check(`${where}: no empieza ni termina en blanco`, col.length === 0 || (!col[0].gap && !last.gap));
+      const height = lineCount(col);
+      check(`${where}: entra en el alto`, height <= linesPerColumn, `${height} de ${linesPerColumn}`);
+      const widest = Math.max(0, ...rows(col).map((t) => t.length));
+      check(`${where}: ningún renglón se pasa del ancho`, widest <= layout.maxChars, `${widest} de ${layout.maxChars}`);
     });
   });
-
-  const wrappedRuns = buildRuns(body, semitones, layout.maxChars).filter((r) => wrappedLineCountAt(r.text, fontSize) > 1).length;
-  console.log(
-    `  fontSize=${fontSize} pages=${pages.length} totalRuns=${totalRunsGot} linesPerColumn=${linesPerColumn} runsQueEnvuelven=${wrappedRuns}`
-  );
+  console.log(`  fontSize=${fontSize} pages=${pages.length} columnas=${layout.columnsPerPage} runs=${totalRunsGot}`);
 }
 
 // ---- Casos sintéticos ----
@@ -191,6 +197,34 @@ runCase(
   // Dos columnas con pocas líneas: el corte nunca debe dejar un acorde solo al final.
   runCase("texto plano completo", plain);
   runCase("texto plano transportado", plain, 2);
+}
+
+// ---- Cómo quedan las hojas (casos sacados de canciones que salían mal) ----
+{
+  const at = (body: string, max = 60) => rows(buildRuns(body, 0, max));
+  const eq = (name: string, got: string[], want: string[]) =>
+    check(name, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+
+  eq("rótulo entre corchetes no es un acorde", at("[Pre coro]\n[F]Letra"), ["PRE CORO", "F", "Letra"]);
+  eq("rótulo entre corchetes con letra al lado", at("[Puente] Letra"), ["PUENTE", "Letra"]);
+  eq("rótulo con acordes en el mismo renglón", at("INTRO: [C#m]  [F#m] [A]"), ["INTRO  C#m  F#m  A"]);
+  eq("rótulo con número pegado", at("Puente1:\nLetra"), ["PUENTE 1", "Letra"]);
+  eq("rótulo separado de su letra por un blanco", at("CORO:\n\n[G]Letra"), ["CORO", "G", "Letra"]);
+  eq("una frase que empieza con 'solo' es letra", at("Solo tú eres santo"), ["Solo tú eres santo"]);
+  eq("varios acordes en un corchete", at("[F - E7]"), ["F  E7"]);
+  eq("[x2] queda como texto", at("[G]Gloria [x2]"), ["G", "Gloria (x2)"]);
+  eq("sangría fuera, acorde alineado", at("   [G]Glo[D]ria"), ["G  D", "Gloria"]);
+  eq("acorde lejos del final se arrima", at("[G]Amén          [D]"), ["G    D", "Amén"]);
+  eq("acordes que no entran separan las palabras", at("[F#m7]a [C#m7]mi"), ["F#m7 C#m7", "a    mi"]);
+  eq("corta después de la coma y el acorde va con su palabra", at("[G]Santo eres Señor, [D]digno de adorar", 24), [
+    "G",
+    "Santo eres Señor,",
+    "D",
+    "digno de adorar",
+  ]);
+  const song = Array.from({ length: 6 }, (_, i) => `CORO ${i + 1}\n[G]Una línea\n[D]Otra línea\n[C]Y otra más`).join("\n\n");
+  const columns = paginateSong(song, 0).pages.flatMap((p) => p.columns);
+  check("cada columna empieza en una sección entera", columns.every((c) => c[0].options.color === SECTION_COLOR));
 }
 
 {

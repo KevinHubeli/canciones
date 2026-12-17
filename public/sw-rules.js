@@ -16,6 +16,7 @@
     /^\/api\/setlists\/(recent-songs|last-tones)(\/|$)/,
     /^\/api\/songs\/(trash|duplicates|without-chords|import)(\/|$)/,
     /\/(versions|restore|match-lacuerda)(\/|$)/,
+    /^\/api\/setlists\/[^/]+\/live$/,
     /export-pptx/,
     /\.pptx$/i,
   ];

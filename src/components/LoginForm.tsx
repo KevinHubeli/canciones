@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 
 /**
  * Adónde ir después de entrar. Solo se acepta un path del mismo sitio dentro de
@@ -12,6 +11,8 @@ export function safeNext(next: unknown): string {
   if (typeof next !== "string" || next.length > 500) return fallback;
   // Barras invertidas y caracteres de control: algunos navegadores los tratan como "/" y se escapan del sitio.
   if (/[\\\u0000-\u001f\u007f]/.test(next)) return fallback;
+  // "Dirigir en vivo" manda a entrar y después vuelve al power (solo /powers/<id>, nada más).
+  if (/^\/powers\/[0-9a-f-]{36}$/i.test(next)) return next;
   if (next !== "/admin" && !/^\/admin[/?#]/.test(next)) return fallback;
   try {
     const url = new URL(next, "http://same-origin.invalid");
@@ -26,7 +27,6 @@ export function safeNext(next: unknown): string {
 }
 
 export default function LoginForm({ next }: { next?: string }) {
-  const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -63,8 +63,9 @@ export default function LoginForm({ next }: { next?: string }) {
       }
       // Entró: el botón queda deshabilitado mientras se navega (no se manda dos veces).
       navigating = true;
-      router.push(safeNext(next));
-      router.refresh();
+      // Carga completa y no router.push: el menú ya precargó /admin sin sesión y esa
+      // respuesta guardada (la redirección al login) devolvía a esta misma pantalla.
+      window.location.assign(safeNext(next));
     } catch {
       setError("No pudimos conectarnos. Probá de nuevo.");
     } finally {

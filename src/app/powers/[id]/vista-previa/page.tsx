@@ -5,18 +5,20 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Download } from "lucide-react";
 import { getSetlist } from "@/lib/setlists";
-import { buildSlides, type Slide } from "@/lib/pptx-slides";
+import { buildSlides, songSlideInfo, type Slide } from "@/lib/pptx-slides";
 import {
   CHORD_COLOR,
   COL_GAP_IN,
   COL_HEIGHT_IN,
   COL_TOP_IN,
-  COL_WIDTH_IN,
   MARGIN_X_IN,
   SLIDE_HEIGHT_IN,
   SLIDE_WIDTH_IN,
   TEXT_INSET_X_IN,
   TEXT_INSET_Y_IN,
+  STANZA_GAP,
+  columnWidthIn,
+  type Run,
 } from "@/lib/pptx-layout";
 
 
@@ -26,6 +28,20 @@ const pctX = (inches: number) => `${(inches / SLIDE_WIDTH_IN) * 100}%`;
 const pctY = (inches: number) => `${(inches / SLIDE_HEIGHT_IN) * 100}%`;
 const SLIDE_WIDTH_PT = SLIDE_WIDTH_IN * 72;
 const cqw = (pt: number) => `${(pt / SLIDE_WIDTH_PT) * 100}cqw`;
+
+/** Junta los pedazos de texto que van en un mismo renglón ("INTRO" + sus acordes). */
+function toLines(runs: Run[]): Run[][] {
+  const lines: Run[][] = [];
+  let line: Run[] = [];
+  for (const run of runs) {
+    line.push(run);
+    if (run.options.breakLine) {
+      lines.push(line);
+      line = [];
+    }
+  }
+  return line.length > 0 ? [...lines, line] : lines;
+}
 
 function SlideView({ slide }: { slide: Slide }) {
   return (
@@ -64,28 +80,26 @@ function SlideView({ slide }: { slide: Slide }) {
           >
             {slide.title.toUpperCase()}
           </span>
-          {slide.count > 1 && (
-            <span
-              className="absolute text-right text-[#8C8680]"
-              style={{
-                right: pctX(MARGIN_X_IN),
-                top: pctY(0.25),
-                fontSize: cqw(14),
-                fontFamily: "Arial, sans-serif",
-                lineHeight: "1.2",
-              }}
-            >
-              {slide.index + 1}/{slide.count}
-            </span>
-          )}
+          <span
+            className="absolute text-right text-[#6B6560]"
+            style={{
+              right: pctX(MARGIN_X_IN),
+              top: pctY(0.25),
+              fontSize: cqw(14),
+              fontFamily: "Arial, sans-serif",
+              lineHeight: "1.2",
+            }}
+          >
+            {songSlideInfo(slide)}
+          </span>
           {slide.columns.map((runs, colIdx) => (
             <div
               key={colIdx}
               className="absolute overflow-hidden"
               style={{
-                left: pctX(MARGIN_X_IN + colIdx * (COL_WIDTH_IN + COL_GAP_IN)),
+                left: pctX(MARGIN_X_IN + colIdx * (columnWidthIn(slide.columnsPerPage) + COL_GAP_IN)),
                 top: pctY(COL_TOP_IN),
-                width: pctX(COL_WIDTH_IN),
+                width: pctX(columnWidthIn(slide.columnsPerPage)),
                 height: pctY(COL_HEIGHT_IN),
                 // Los mismos márgenes internos que el cuadro de texto de PowerPoint.
                 padding: `${pctX(TEXT_INSET_Y_IN)} ${pctX(TEXT_INSET_X_IN)}`,
@@ -94,17 +108,19 @@ function SlideView({ slide }: { slide: Slide }) {
                 lineHeight: "1.2",
               }}
             >
-              {runs.map((run, i) => (
+              {toLines(runs).map((line, i) => (
                 <div
                   key={i}
-                  style={{
-                    whiteSpace: "pre-wrap",
-                    color: `#${run.options.color}`,
-                    fontWeight: run.options.bold ? 700 : 400,
-                    minHeight: "1.2em",
-                  }}
+                  style={{ whiteSpace: "pre", height: line[0].gap ? `${1.2 * STANZA_GAP}em` : "1.2em" }}
                 >
-                  {run.text}
+                  {line.map((run, n) => (
+                    <span
+                      key={n}
+                      style={{ color: `#${run.options.color}`, fontWeight: run.options.bold ? 700 : 400 }}
+                    >
+                      {run.text}
+                    </span>
+                  ))}
                 </div>
               ))}
             </div>

@@ -28,11 +28,11 @@ await main("UI", async () => {
   section("armador");
   await page.goto(BASE + "/admin/powers/nuevo");
   await page.fill('input[placeholder^="Nombre del power"]', powerTitle);
-  await page.waitForSelector('button[aria-label="Agregar al power"]', { timeout: 15000 });
+  await page.waitForSelector('button[aria-label$="al power"]', { timeout: 15000 });
   const addSong = async (song) => {
     await page.fill('input[placeholder^="Buscar canción"]', song.title);
-    await page.waitForSelector(`li:has-text("${song.title}") button[aria-label="Agregar al power"]`, { timeout: 15000 });
-    await page.locator("li", { hasText: song.title }).last().locator('button[aria-label="Agregar al power"]').click();
+    await page.waitForSelector(`li:has-text("${song.title}") button[aria-label$="al power"]`, { timeout: 15000 });
+    await page.locator("li", { hasText: song.title }).last().locator('button[aria-label$="al power"]').click();
   };
   await addSong(songs[0]);
   await addSong(songs[1]);
@@ -41,13 +41,13 @@ await main("UI", async () => {
   let items = await page.locator("ul").first().locator("li").allInnerTexts();
   ok("lista tiene 4 entradas (2 canciones + 2 divisores)", items.length === 4, JSON.stringify(items));
   // subir ALABANZA (3ra entrada) dos veces => queda arriba de todo
-  const upBtn = (i) => page.locator("ul").first().locator("li").nth(i).locator('button[aria-label="Subir"]');
+  const upBtn = (i) => page.locator("ul").first().locator("li").nth(i).locator('button[aria-label^="Subir "]:not([aria-label*="semitono"])');
   await upBtn(2).click();
   await upBtn(1).click();
   items = await page.locator("ul").first().locator("li").allInnerTexts();
   ok("ALABANZA subió al principio", items[0].includes("ALABANZA"), JSON.stringify(items.map((t) => t.slice(0, 20))));
   // cambiar tono de la primera canción (+1)
-  await page.locator('button[aria-label="Subir semitono"]').first().click();
+  await page.locator('button[aria-label^="Subir un semitono"]').first().click();
   const toneTxt = await page.locator("span.font-mono.text-chord-gold").first().innerText();
   ok("el tono cambia en el armador", toneTxt.length > 0, toneTxt);
   await shot(page, "ui-builder");

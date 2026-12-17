@@ -64,6 +64,13 @@
       "when": 1793481084525,
       "tag": "0008_papelera_versiones_y_mas",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797523242280,
+      "tag": "0009_en_vivo",
+      "breakpoints": true
     }
   ]
 }
