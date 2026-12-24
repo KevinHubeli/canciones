@@ -224,7 +224,21 @@ export default function AdminSongList({ isOwner = false }: { isOwner?: boolean }
 
   const shown = sort === "recent" ? songs.slice(0, visible) : songs;
   const canLoadMore = sort === "recent" ? visible < songs.length : hasMore;
-  const pill = "flex items-center gap-1.5 rounded-full bg-plum px-3.5 py-2 text-sm text-mist";
+  // Todas iguales y en grilla: 4 por fila para el dueño (8), 3 por fila para el resto (6).
+  const sections = [
+    { href: "/admin/powers", label: "Powers", Icon: ListMusic },
+    { href: "/admin/historial", label: "Historial", Icon: History },
+    { href: "/admin/duplicados", label: "Duplicadas", Icon: Copy },
+    { href: "/admin/auto-acordes", label: "Acordes", title: "Buscar acordes", Icon: Music },
+    { href: "/admin/papelera", label: "Papelera", Icon: Trash2 },
+    { href: "/admin/estadisticas", label: "Estadísticas", Icon: ChartColumn },
+    ...(isOwner
+      ? [
+          { href: "/admin/usuarios", label: "Usuarios", Icon: Users },
+          { href: "/admin/respaldo", label: "Respaldo", Icon: DatabaseBackup },
+        ]
+      : []),
+  ];
 
   return (
     <div className="flex flex-1 flex-col px-5">
@@ -248,44 +262,22 @@ export default function AdminSongList({ isOwner = false }: { isOwner?: boolean }
         </Link>
       </div>
 
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Link href="/admin/powers" className={pill}>
-          <ListMusic size={16} />
-          Powers
-        </Link>
-        {isOwner && (
-          <Link href="/admin/usuarios" className={pill}>
-            <Users size={16} />
-            Usuarios
+      <nav
+        aria-label="Secciones del admin"
+        className={`mb-5 grid gap-2 ${sections.length > 6 ? "grid-cols-4" : "grid-cols-3"}`}
+      >
+        {sections.map(({ href, label, title, Icon }) => (
+          <Link
+            key={href}
+            href={href}
+            title={title}
+            className="flex min-w-0 flex-col items-center gap-1.5 rounded-2xl bg-plum px-0.5 py-3 text-mist active:bg-plum/70"
+          >
+            <Icon size={20} aria-hidden />
+            <span className="max-w-full truncate text-[10px] font-medium leading-none tracking-tight min-[360px]:text-[11px] min-[360px]:tracking-normal">{label}</span>
           </Link>
-        )}
-        <Link href="/admin/historial" className={pill}>
-          <History size={16} />
-          Historial
-        </Link>
-        <Link href="/admin/duplicados" className={pill}>
-          <Copy size={16} />
-          Duplicadas
-        </Link>
-        <Link href="/admin/auto-acordes" className={pill}>
-          <Music size={16} />
-          Buscar acordes
-        </Link>
-        <Link href="/admin/papelera" className={pill}>
-          <Trash2 size={16} />
-          Papelera
-        </Link>
-        <Link href="/admin/estadisticas" className={pill}>
-          <ChartColumn size={16} />
-          Estadísticas
-        </Link>
-        {isOwner && (
-          <Link href="/admin/respaldo" className={pill}>
-            <DatabaseBackup size={16} />
-            Respaldo
-          </Link>
-        )}
-      </div>
+        ))}
+      </nav>
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <button
