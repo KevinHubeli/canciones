@@ -378,15 +378,22 @@ const SPLIT_COST = 14; // si se cortaran todos los renglones
 const BROKEN_STANZA_COST = 3;
 const ONE_COLUMN_COST = 1;
 const SMALL_FONT = 18; // por debajo cuesta leer desde lejos: cada punto vale doble
+// Los powers del equipo llevan cada canción entera en una hoja, aunque la letra quede chica.
+// Mientras la letra no baje de este tamaño, siempre gana la opción con menos hojas.
+const READABLE_FONT = 16;
 
 /**
  * Arma las hojas de una canción. Prueba todos los tamaños de letra, en una y
- * dos columnas, y se queda con la mejor combinación: letra grande, pero sin
- * cortar versos, sin partir estrofas y sin sumar hojas de más.
+ * dos columnas. Primero busca la menor cantidad de hojas con letra legible
+ * (READABLE_FONT o más): una canción no se parte si entra entera. Entre las
+ * opciones con esa cantidad de hojas elige la mejor: letra grande, sin cortar
+ * versos y sin partir estrofas. Solo si no hay forma legible se achica la letra.
  */
 export function paginateSong(body: string, semitones: number, originalKey?: string): SongLayout {
   const { lines, textLines } = parseBody(body, semitones, originalKey);
-  let best: { score: number; layout: Omit<SongLayout, "pages">; columns: Run[][] } | null = null;
+  type Candidate = { score: number; pages: number; layout: Omit<SongLayout, "pages">; columns: Run[][] };
+  let best: Candidate | null = null; // por puntaje, como último recurso
+  let readable: Candidate | null = null; // menos hojas con letra legible
   for (const columnsPerPage of [2, 1] as const) {
     for (let fontSize = MAX_FONT_SIZE; fontSize >= MIN_FONT_SIZE; fontSize--) {
       const maxChars = charsPerLineAt(fontSize, columnsPerPage);
@@ -394,21 +401,29 @@ export function paginateSong(body: string, semitones: number, originalKey?: stri
       for (const keepWhole of [true, false]) {
         const { columns, broken } = fillColumns(stanzas, linesPerColumnAt(fontSize), keepWhole);
         const pages = Math.ceil(columns.length / columnsPerPage);
-        const score =
+        const quality =
           fontSize -
-          Math.max(0, SMALL_FONT - fontSize) -
-          PAGE_COST * (pages - 1) -
-          (pages > MAX_PAGES_PER_SONG ? 100 * (pages - MAX_PAGES_PER_SONG) : 0) -
           SPLIT_COST * Math.min(1, splits / textLines) -
           BROKEN_STANZA_COST * broken -
           (columnsPerPage === 1 ? ONE_COLUMN_COST : 0);
-        if (!best || score > best.score) {
-          best = { score, layout: { fontSize, columnsPerPage, maxChars }, columns };
+        const score =
+          quality -
+          Math.max(0, SMALL_FONT - fontSize) -
+          PAGE_COST * (pages - 1) -
+          (pages > MAX_PAGES_PER_SONG ? 100 * (pages - MAX_PAGES_PER_SONG) : 0);
+        const layout = { fontSize, columnsPerPage, maxChars };
+        if (!best || score > best.score) best = { score, pages, layout, columns };
+        if (
+          fontSize >= READABLE_FONT &&
+          pages <= MAX_PAGES_PER_SONG &&
+          (!readable || pages < readable.pages || (pages === readable.pages && score > readable.score))
+        ) {
+          readable = { score, pages, layout, columns };
         }
       }
     }
   }
-  const { layout, columns } = best!;
+  const { layout, columns } = (readable ?? best)!;
   const count = Math.ceil(columns.length / layout.columnsPerPage);
   return {
     ...layout,

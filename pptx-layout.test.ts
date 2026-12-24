@@ -243,5 +243,21 @@ runCase(
   check("filename: comillas fuera del filename ascii", !pptxContentDisposition('Di"os\r\nX: y').slice(0, 40).includes('""'));
 }
 
+// ---- Una canción no se parte si entra entera con letra legible ----
+{
+  const stanza = (n: number) =>
+    ["[G]Cantaré de tu a[D]mor por siempre", "[Em]Y para siempre can[C]taré", "[G]Te alabaré, Se[D]ñor", "[Em]Con todo mi cora[C]zón"]
+      .map((l) => l + " " + n)
+      .join("\n");
+  const mediana = ["Verso", stanza(1), "", "Coro", stanza(2), "", "Verso 2", stanza(3), "", "Puente", stanza(4)].join("\n");
+  const m = paginateSong(mediana, 0, "G");
+  check("16 renglones: una sola hoja", m.pages.length === 1, `pages=${m.pages.length} font=${m.fontSize}`);
+  check("16 renglones: letra de 18 o más", m.fontSize >= 18, `font=${m.fontSize}`);
+  const corta = paginateSong(stanza(1), 0, "G");
+  check("canción corta: una hoja con letra grande", corta.pages.length === 1 && corta.fontSize >= 26, `font=${corta.fontSize}`);
+  const larga = paginateSong(Array.from({ length: 9 }, (_, i) => stanza(i)).join("\n\n"), 0, "G");
+  check("36 renglones: se parte, pero sin bajar de 16", larga.pages.length >= 2 && larga.fontSize >= 16, `pages=${larga.pages.length} font=${larga.fontSize}`);
+}
+
 console.log(`\n\nRESULTADO: ${passed} OK, ${failures} FAIL`);
 process.exit(failures > 0 ? 1 : 0);
