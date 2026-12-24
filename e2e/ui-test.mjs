@@ -36,8 +36,10 @@ await main("UI", async () => {
   };
   await addSong(songs[0]);
   await addSong(songs[1]);
+  await page.click('button:has-text("Secciones")');
   await page.click('button:has-text("+ ALABANZA")');
   await page.click('button:has-text("+ OFRENDA")');
+  await page.click('button:has-text("Secciones")'); // cierra el panel
   let items = await page.locator("ul").first().locator("li").allInnerTexts();
   ok("lista tiene 4 entradas (2 canciones + 2 divisores)", items.length === 4, JSON.stringify(items));
   // subir ALABANZA (3ra entrada) dos veces => queda arriba de todo

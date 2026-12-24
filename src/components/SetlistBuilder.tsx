@@ -582,82 +582,82 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
         </label>
       </div>
 
-      {error && (
-        <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
-          {error}
-          {sessionExpired && (
-            <>
-              {" "}
-              <a
-                href={`/admin/login?next=${encodeURIComponent(
-                  initial ? `/admin/powers/${initial.id}/editar` : "/admin/powers/nuevo"
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold underline"
-              >
-                Entrar en otra pestaña
-              </a>
-            </>
-          )}
-        </p>
-      )}
-
-      {conflict && initial && (
-        <ConflictNotice
-          what="power"
-          busy={saving}
-          onOverwrite={() => void handleSave(true)}
-          onReload={() => void reloadTheirs()}
-        />
-      )}
-
-      <button
-        onClick={() => void handleSave()}
-        disabled={saving || !title.trim() || selected.length === 0}
-        className={`rounded-full py-3 text-sm font-semibold ${
-          saving || !title.trim() || selected.length === 0
-            ? "bg-plum/60 text-lilac-light"
-            : "bg-accent text-night"
-        }`}
-      >
-        {saving
-          ? "Guardando..."
-          : !title.trim()
-            ? "Ponele un nombre al power para guardar"
-            : selected.length === 0
-              ? "Agregá al menos una canción"
-              : "Guardar power"}
-      </button>
-      {dirty && !saving && (
-        <p className="-mt-2 text-center text-xs text-lilac-light">Tenés cambios sin guardar.</p>
-      )}
-
-      {items.length > 0 && (
-        <div className="rounded-2xl border border-plum/60 bg-night/40 p-3">
+      <div className="rounded-2xl border border-plum/60 bg-night/40 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-xs uppercase tracking-wide text-lilac-light">
               Orden del power ({selected.length})
             </span>
             <div className="flex items-center gap-3 text-xs text-lilac-light">
-              {hasDividers && (
-                <button onClick={() => setPendingAction({ kind: "dividers" })} className="underline">
-                  Quitar divisores
+              {items.length > 0 && (
+                <button
+                  onClick={() => setPendingAction({ kind: "clear" })}
+                  className="flex items-center gap-1 underline"
+                >
+                  <Trash2 size={12} />
+                  Vaciar
                 </button>
               )}
               <button
-                onClick={() => setPendingAction({ kind: "clear" })}
-                className="flex items-center gap-1 underline"
+                onClick={() => setShowTemplates((v) => !v)}
+                aria-expanded={showTemplates}
+                className="flex items-center gap-1 rounded-full bg-plum px-3 py-1.5 font-medium text-mist"
               >
-                <Trash2 size={12} />
-                Vaciar
+                <LayoutTemplate size={13} />
+                Secciones
               </button>
             </div>
           </div>
-          <p className="mb-2 text-[11px] text-lilac-light/80">
-            Agarrá el ícono de la izquierda y arrastrá para ordenar. Con el teclado: enfocalo y usá las
-            flechas ↑ ↓.
-          </p>
+          {showTemplates && (
+            <div className="mb-3 rounded-xl border border-plum/60 bg-night/60 p-2.5">
+              <div className="flex flex-wrap gap-2">
+                {DIVIDER_NAMES.map((name) => (
+                  <button
+                    key={name}
+                    onClick={() => addDivider(name)}
+                    className="rounded-full border border-accent/60 bg-night/50 px-3 py-1.5 text-xs font-medium tracking-wide text-accent"
+                  >
+                    + {name}
+                  </button>
+                ))}
+              </div>
+              <span className="mb-1.5 mt-3 block text-[11px] uppercase tracking-wide text-lilac-light">
+                O una estructura ya armada
+              </span>
+              <ul className="flex flex-col gap-1.5">
+                {POWER_TEMPLATES.map((t) => (
+                  <li key={t.id}>
+                    <button
+                      onClick={() => requestTemplate(t.id)}
+                      className="w-full rounded-xl border border-plum/60 bg-night/40 px-3 py-2 text-left"
+                    >
+                      <span className="block text-sm font-medium text-mist">{t.label}</span>
+                      <span className="block text-xs text-lilac-light">
+                        {t.sections.map((s) => s.name).join(" · ")}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {hasDividers && (
+                <button
+                  onClick={() => setPendingAction({ kind: "dividers" })}
+                  className="mt-2.5 text-xs text-lilac-light underline"
+                >
+                  Quitar todas las secciones
+                </button>
+              )}
+            </div>
+          )}
+          {items.length === 0 ? (
+            <p className="py-3 text-center text-xs text-lilac-light">
+              Todavía no hay canciones. Buscalas abajo y tocá el +.
+            </p>
+          ) : (
+            <p className="mb-2 text-[11px] text-lilac-light/80">
+              Arrastrá el ícono de la izquierda para ordenar.
+              {sections.length > 0 && " Tocá una sección para que las canciones nuevas entren ahí."}
+            </p>
+          )}
           <p className="sr-only" aria-live="polite">
             {announce}
           </p>
@@ -722,14 +722,25 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
                   <li
                     key={entry.key}
                     ref={setRef}
-                    className={`flex items-center gap-1.5 rounded-xl border bg-accent/10 px-2 py-1.5 ${
-                      isDragging ? "border-accent ring-2 ring-accent" : "border-accent/60"
-                    }`}
+                    className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 ${
+                      activeSection === entry.key ? "bg-accent/25" : "bg-accent/10"
+                    } ${isDragging ? "border-accent ring-2 ring-accent" : "border-accent/60"}`}
                   >
                     {handle}
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-[0.2em] text-accent">
-                      {entry.name}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAddToKey(activeSection === entry.key ? null : entry.key)}
+                      aria-pressed={activeSection === entry.key}
+                      aria-label={`${entry.name}: agregar acá las canciones nuevas`}
+                      className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
+                    >
+                      <span className="truncate text-sm font-semibold tracking-[0.2em] text-accent">
+                        {entry.name}
+                      </span>
+                      {activeSection === entry.key && (
+                        <span className="shrink-0 text-[10px] font-medium text-accent">↓ acá</span>
+                      )}
+                    </button>
                     {moveButtons}
                   </li>
                 );
@@ -804,53 +815,6 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
               );
             })}
           </ul>
-        </div>
-      )}
-
-      <div>
-        <span className="mb-2 block text-xs uppercase tracking-wide text-lilac-light">
-          Divisores (se suman al final; después los arrastrás)
-        </span>
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => setShowTemplates((v) => !v)}
-            aria-expanded={showTemplates}
-            className="flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-semibold text-night"
-          >
-            <LayoutTemplate size={14} />
-            Estructura típica
-          </button>
-          {DIVIDER_NAMES.map((name) => (
-            <button
-              key={name}
-              onClick={() => addDivider(name)}
-              className="rounded-full border border-accent/60 bg-night/50 px-3 py-1.5 text-xs font-medium tracking-wide text-accent"
-            >
-              + {name}
-            </button>
-          ))}
-        </div>
-        {showTemplates && (
-          <ul className="mt-2 flex flex-col gap-1.5">
-            {POWER_TEMPLATES.map((t) => (
-              <li key={t.id}>
-                <button
-                  onClick={() => requestTemplate(t.id)}
-                  className="w-full rounded-xl border border-plum/60 bg-night/40 px-3 py-2 text-left"
-                >
-                  <span className="block text-sm font-medium text-mist">{t.label}</span>
-                  <span className="block text-xs text-lilac-light">
-                    {t.sections.map((s) => s.name).join(" · ")}
-                  </span>
-                </button>
-              </li>
-            ))}
-            <li className="px-1 text-[11px] text-lilac-light/80">
-              Reparte las canciones que ya cargaste entre las secciones; si todavía no cargaste ninguna,
-              las que agregues van a la sección elegida.
-            </li>
-          </ul>
-        )}
       </div>
 
       {!query.trim() && !activeTag && recentlyUsed.length > 0 && (
@@ -887,24 +851,41 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
         </div>
       )}
 
-      <div className="relative">
-        <Search size={16} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lilac-light" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="Buscar canción para agregar"
-          placeholder="Buscar canción para agregar..."
-          className="w-full rounded-full border border-plum bg-night/50 py-2.5 pl-10 pr-4 text-sm text-mist placeholder:text-lilac-light/70"
-        />
+      <div className="flex items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Search size={16} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lilac-light" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Buscar canción para agregar"
+            placeholder="Buscar canción para agregar..."
+            className="w-full rounded-full border border-plum bg-night/50 py-2.5 pl-10 pr-4 text-sm text-mist placeholder:text-lilac-light/70"
+          />
+        </div>
+        {sections.length > 0 && (
+          <select
+            value={activeSection ?? ""}
+            onChange={(e) => setAddToKey(e.target.value || null)}
+            aria-label="Dónde se agregan las canciones nuevas"
+            className="h-[42px] max-w-[42%] shrink-0 truncate rounded-full border border-accent/60 bg-night/50 px-3 text-xs font-medium text-accent"
+          >
+            <option value="">Al final</option>
+            {sections.map((s) => (
+              <option key={s.key} value={s.key}>
+                En {s.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="-mx-5 flex gap-2 overflow-x-auto px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {SONG_TAGS.map((tag) => (
           <button
             key={tag}
             onClick={() => setActiveTag((prev) => (prev === tag ? null : tag))}
             aria-pressed={activeTag === tag}
-            className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTag === tag
                 ? "border-accent bg-accent text-night"
                 : "border-plum bg-night/50 text-lilac-light"
@@ -914,41 +895,6 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
           </button>
         ))}
       </div>
-
-      {sections.length > 0 && (
-        <div>
-          <span className="mb-2 block text-xs uppercase tracking-wide text-lilac-light">
-            Las canciones nuevas van a
-          </span>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => setAddToKey(null)}
-              aria-pressed={activeSection === null}
-              className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
-                activeSection === null
-                  ? "border-accent bg-accent text-night"
-                  : "border-plum bg-night/50 text-lilac-light"
-              }`}
-            >
-              El final
-            </button>
-            {sections.map((s) => (
-              <button
-                key={s.key}
-                onClick={() => setAddToKey(s.key)}
-                aria-pressed={activeSection === s.key}
-                className={`rounded-full border px-3 py-1.5 text-xs font-medium tracking-wide ${
-                  activeSection === s.key
-                    ? "border-accent bg-accent text-night"
-                    : "border-plum bg-night/50 text-lilac-light"
-                }`}
-              >
-                {s.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       {loading ? (
         <Spinner label="Buscando..." />
@@ -1006,6 +952,60 @@ export default function SetlistBuilder({ initial }: { initial?: Setlist }) {
           )}
         </>
       )}
+
+      {/* Guardar siempre a mano: la lista es larga y el botón quedaba arriba de todo. */}
+      <div className="sticky bottom-[5.5rem] z-30 flex flex-col gap-2">
+        {error && (
+          <p role="alert" className="rounded-xl bg-accent/20 px-3 py-2 text-sm text-mist">
+            {error}
+            {sessionExpired && (
+              <>
+                {" "}
+                <a
+                  href={`/admin/login?next=${encodeURIComponent(
+                    initial ? `/admin/powers/${initial.id}/editar` : "/admin/powers/nuevo"
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold underline"
+                >
+                  Entrar en otra pestaña
+                </a>
+              </>
+            )}
+          </p>
+        )}
+
+        {conflict && initial && (
+          <ConflictNotice
+            what="power"
+            busy={saving}
+            onOverwrite={() => void handleSave(true)}
+            onReload={() => void reloadTheirs()}
+          />
+        )}
+
+        <div className="flex items-center gap-3 rounded-full border border-plum bg-night/90 py-1.5 pl-4 pr-1.5 shadow-lg backdrop-blur">
+          <span className="min-w-0 flex-1 truncate text-xs text-lilac-light" aria-live="polite">
+            {!title.trim()
+              ? "Falta el nombre del power"
+              : selected.length === 0
+                ? "Agregá al menos una canción"
+                : `${selected.length} ${selected.length === 1 ? "canción" : "canciones"}${dirty ? " · sin guardar" : ""}`}
+          </span>
+          <button
+            onClick={() => void handleSave()}
+            disabled={saving || !title.trim() || selected.length === 0}
+            className={`shrink-0 rounded-full px-5 py-2.5 text-sm font-semibold ${
+              saving || !title.trim() || selected.length === 0
+                ? "bg-plum/60 text-lilac-light"
+                : "bg-accent text-night"
+            }`}
+          >
+            {saving ? "Guardando..." : "Guardar power"}
+          </button>
+        </div>
+      </div>
 
       <ConfirmDialog
         open={pendingAction !== null}

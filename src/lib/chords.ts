@@ -296,6 +296,59 @@ export type WrappedRow<T extends { index: number; label: string }> = {
  * la fila que les corresponde y su `index` se reajusta al nuevo inicio.
  */
 export function wrapLine<T extends { index: number; label: string }>(
+  rawLyrics: string,
+  rawChords: T[],
+  maxChars: number
+): WrappedRow<T>[] {
+  const { lyrics, chords } = tidyChordLine(rawLyrics, rawChords);
+  const rows = wrapTidy(lyrics, chords, maxChars);
+  if (maxChars <= 0) return rows;
+  // Los acordes del final que no entran en el ancho bajan al renglón siguiente
+  // junto con la última palabra, así nunca quedan solos ni cortados por el borde.
+  return rows.flatMap((row) => {
+    const end = row.lyrics.trimEnd().length;
+    const laid = layoutChordColumns(row.chords);
+    // Los que sobran son siempre los últimos: van después del final de la letra.
+    const firstExtra = laid.findIndex((c) => c.index >= end && c.col + c.label.length > maxChars);
+    if (firstExtra === -1 || end === 0) return [row];
+    const sorted = [...row.chords].sort((x, y) => x.index - y.index);
+    const cut = row.lyrics.lastIndexOf(" ", end - 1) + 1;
+    if (cut > 0 && row.lyrics.slice(0, cut).trim() !== "") {
+      return [
+        { lyrics: row.lyrics.slice(0, cut), chords: sorted.filter((c) => c.index < cut) },
+        {
+          lyrics: row.lyrics.slice(cut, end),
+          chords: sorted.filter((c) => c.index >= cut).map((c) => ({ ...c, index: c.index - cut })),
+        },
+      ];
+    }
+    // Una sola palabra: no hay dónde cortar, los acordes van en su renglón.
+    return [
+      { lyrics: row.lyrics, chords: sorted.slice(0, firstExtra) },
+      { lyrics: "", chords: sorted.slice(firstExtra).map((c) => ({ ...c, index: 0 })) },
+    ];
+  });
+}
+
+/**
+ * Deja la línea lista para dibujar: saca los espacios del final de la letra y
+ * arrima a la última palabra los acordes puestos mucho después de ella. Sin
+ * esto, un acorde cargado 20 espacios después del final quedaba flotando solo,
+ * o en un renglón vacío debajo de otro acorde. Es el mismo criterio del PPTX.
+ */
+export function tidyChordLine<T extends { index: number }>(
+  lyrics: string,
+  chords: T[]
+): { lyrics: string; chords: T[] } {
+  const trimmed = lyrics.trimEnd();
+  const limit = trimmed.length > 0 ? trimmed.length + 1 : 0;
+  return {
+    lyrics: trimmed,
+    chords: chords.map((c) => (c.index > limit ? { ...c, index: limit } : c)),
+  };
+}
+
+function wrapTidy<T extends { index: number; label: string }>(
   lyrics: string,
   chords: T[],
   maxChars: number

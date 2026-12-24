@@ -58,9 +58,8 @@ export default function ChordLine({
     lookup: transposeChord(toEnglishNotation(c.chord), semitones, flats),
   }));
 
-  const rows = maxCharsPerRow
-    ? wrapLine(lyrics, resolved, maxCharsPerRow)
-    : [{ lyrics, chords: resolved }];
+  // Sin ancho máximo no corta, pero igual arrima los acordes sueltos del final.
+  const rows = wrapLine(lyrics, resolved, maxCharsPerRow ?? 0);
 
   return (
     <>
@@ -84,7 +83,8 @@ export default function ChordLine({
               </span>
             ))}
           </div>
-          <div className="text-mist/90">{row.lyrics || " "}</div>
+          {/* Renglón solo de acordes (intro, o los que sobraron del final): sin letra vacía abajo. */}
+          {row.lyrics.trim() !== "" && <div className="text-mist/90">{row.lyrics}</div>}
         </div>
       ))}
     </>

@@ -186,7 +186,7 @@ export default function SongList() {
         />
       </div>
 
-      <div role="group" aria-label="Filtrar por tipo" className="mb-4 flex flex-wrap gap-2">
+      <div role="group" aria-label="Filtrar por tipo" className="-mx-5 mb-4 flex gap-2 overflow-x-auto px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {ALL_FILTERS.map((tag) => {
           const active = activeTags.includes(tag);
           return (
@@ -195,7 +195,7 @@ export default function SongList() {
               type="button"
               onClick={() => toggleTag(tag)}
               aria-pressed={active}
-              className={`min-h-11 rounded-full border px-3.5 text-xs font-medium transition-colors ${
+              className={`min-h-11 shrink-0 rounded-full border px-3.5 text-xs font-medium transition-colors ${
                 active
                   ? "border-accent bg-accent text-night"
                   : "border-plum bg-night/50 text-lilac-light"

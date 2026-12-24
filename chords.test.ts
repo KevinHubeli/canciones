@@ -166,6 +166,19 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   const wrapped = wrapLine("abcdefghij", [{ index: 8, label: "Am" }, { index: 9, label: "G" }], 10);
   check("wrapLine: pegados al final, la letra que entra no se parte", wrapped.length === 1 && wrapped[0].lyrics === "abcdefghij");
   check("wrapLine: no pierde acordes", wrapped.reduce((n, r) => n + r.chords.length, 0) === 2);
+  // Acordes cargados muy lejos del final de la letra (caso real: "Desierto en paraíso")
+  const far = wrapLine("Cada una de mis ruinas consoló" + " ".repeat(18), [{ index: 10, label: "Gm" }, { index: 48, label: "A#" }], 38);
+  check("acorde lejano: se arrima a la última palabra", far.length === 1 && far[0].chords[1].index === 31, JSON.stringify(far));
+  check("acorde lejano: la letra queda sin espacios de más", far[0].lyrics === "Cada una de mis ruinas consoló");
+  const two = wrapLine("Mis tierras secas ahora son huertos de Jehová", [{ index: 5, label: "Cm" }, { index: 45, label: "D#" }, { index: 70, label: "D" }], 38);
+  check("dos acordes al final: quedan juntos al lado de la última palabra", two.length === 2 && two[1].lyrics === "de Jehová" && same(layoutChordColumns(two[1].chords).map((c) => c.col), [9, 12]), JSON.stringify(two));
+  const over = wrapLine("a".repeat(8) + " " + "b".repeat(8), [{ index: 17, label: "Gmaj7" }, { index: 40, label: "D/F#" }], 20);
+  check("los que no entran en el ancho bajan con la última palabra", over.length === 2 && over[0].lyrics === "aaaaaaaa " && over[1].lyrics === "bbbbbbbb" && same(over[1].chords.map((c) => c.index), [8, 9]), JSON.stringify(over));
+  const word = wrapLine("abcdefghij", [{ index: 30, label: "Gmaj7" }, { index: 40, label: "D/F#" }], 12);
+  check("una sola palabra: los acordes que sobran van en su renglón", word.length === 2 && word[1].lyrics === "" && word[1].chords.length === 2, JSON.stringify(word));
+  const only = wrapLine("      ", [{ index: 0, label: "G" }, { index: 6, label: "D" }], 20);
+  check("renglón solo de acordes: uno al lado del otro", only.length === 1 && same(layoutChordColumns(only[0].chords).map((c) => c.col), [0, 2]));
+  check("sin ancho máximo igual arrima", wrapLine("Hola     ", [{ index: 30, label: "C" }], 0)[0].chords[0].index === 5);
   const noWrap = wrapLine("abcdefghij", [{ index: 0, label: "Am" }], 10);
   check("wrapLine: lo que entra no se parte", noWrap.length === 1);
   const rows = wrapLine("Cantaré de tu amor por siempre y para siempre", [{ index: 0, label: "Am" }, { index: 1, label: "F" }, { index: 30, label: "C" }], 20);

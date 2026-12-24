@@ -135,7 +135,7 @@ export default function SongViewer({
   // línea más larga que tenga, así una canción de versos cortos usa menos
   // ancho por columna (y entran más columnas) que una de versos largos.
   const readingChars = useMemo(() => {
-    const longest = lines.reduce((max, l) => Math.max(max, parseSongLine(l).lyrics.length), 0);
+    const longest = lines.reduce((max, l) => Math.max(max, parseSongLine(l).lyrics.trimEnd().length), 0);
     return Math.min(50, Math.max(24, longest));
   }, [lines]);
 
