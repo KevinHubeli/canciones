@@ -23,7 +23,7 @@ import type { Setlist } from "@/lib/setlists";
 import { useLive } from "@/lib/useLive";
 import { useStoredString, writeStored } from "@/lib/useStoredString";
 import { keepScreenAwake } from "@/lib/wakeLock";
-import { FIT_COLUMN_GAP_PX, fitSong, overflowColumns } from "@/lib/viewerFit";
+import { FIT_COLUMN_GAP_PX, fitSong, groupBlocks, overflowColumns } from "@/lib/viewerFit";
 import {
   AUTOSCROLL_SPEEDS_PX_PER_SEC,
   DEFAULT_AUTOSCROLL_SPEED_INDEX,
@@ -112,6 +112,7 @@ export default function SongViewer({
   const [fitFontPx, setFitFontPx] = useState<number | null>(null);
   // La canción no entra entera ni con la letra más chica: las columnas siguen hacia el costado.
   const [fitOverflows, setFitOverflows] = useState(false);
+  const [fitColumns, setFitColumns] = useState(1);
   const scrollRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
 
@@ -122,6 +123,7 @@ export default function SongViewer({
   );
 
   const lines = useMemo(() => normalizePlainChordLines(song.body), [song.body]);
+  const blocks = useMemo(() => groupBlocks(lines), [lines]);
   const fontSizePx = TEXT_SIZES_PX[textSizeIndex];
   const shapeSemitones = semitones - capo;
 
@@ -177,6 +179,7 @@ export default function SongViewer({
       setFitOverflows(isLandscape && !whole);
       if (fit) {
         setFitFontPx(fit.fontSizePx);
+        setFitColumns(fit.columns);
         setMaxCharsPerRow(fit.maxChars);
         setColumnWidthPx(Math.floor(fit.columnWidthPx));
         setIsWide(true);
@@ -459,7 +462,10 @@ export default function SongViewer({
             ? {
                 columnWidth: `${columnWidthPx}px`,
                 columnGap: `${FIT_COLUMN_GAP_PX}px`,
-                columnFill: "auto" as const,
+                // Entra entera: columnas parejas. Si no entra, se llenan de a una y siguen al costado.
+                ...(fitFontPx !== null && !fitOverflows
+                  ? { columnCount: fitColumns, columnFill: "balance" as const }
+                  : { columnFill: "auto" as const }),
                 height: `${columnHeightPx}px`,
               }
             : {}),
@@ -477,17 +483,22 @@ export default function SongViewer({
         >
           {"0".repeat(100)}
         </span>
-        {lines.map((line, i) => (
-          <ChordLine
-            key={i}
-            raw={line}
-            semitones={shapeSemitones}
-            notation={notation}
-            originalKey={song.originalKey}
-            interactive={diagramMode}
-            maxCharsPerRow={maxCharsPerRow}
-            dense={fitFontPx !== null}
-          />
+        {blocks.map((block, bi) => (
+          // Cada bloque (un verso, o una etiqueta con su primer verso) va entero en una columna.
+          <div key={bi} className="[break-inside:avoid]">
+            {block.map((line, i) => (
+              <ChordLine
+                key={i}
+                raw={line}
+                semitones={shapeSemitones}
+                notation={notation}
+                originalKey={song.originalKey}
+                interactive={diagramMode}
+                maxCharsPerRow={maxCharsPerRow}
+                dense={fitFontPx !== null}
+              />
+            ))}
+          </div>
         ))}
       </div>
 
