@@ -31,9 +31,9 @@
     "drizzle-kit": "^0.31.10",
     "eslint": "^9",
     "eslint-config-next": "16.5.3",
-    "playwright": "^1.63.0",
+    "playwright": "^1.66.1",
     "tailwindcss": "^4",
-    "tsx": "^4.23.13",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   },
   "overrides": {
