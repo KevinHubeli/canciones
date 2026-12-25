@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx pptx-layout.test.ts && tsx dividers.test.ts && tsx chords.test.ts && tsx chordDiagrams.test.ts && tsx data.test.ts && tsx auth.test.ts && tsx importers.test.ts && tsx powerTemplates.test.ts && tsx extras-ui.test.ts && tsx visor-pwa.test.ts && tsx live.test.ts",
+    "test": "tsx pptx-layout.test.ts && tsx dividers.test.ts && tsx chords.test.ts && tsx chordDiagrams.test.ts && tsx data.test.ts && tsx auth.test.ts && tsx importers.test.ts && tsx powerTemplates.test.ts && tsx extras-ui.test.ts && tsx visor-pwa.test.ts && tsx live.test.ts && tsx viewer-fit.test.ts",
     "test:e2e": "node e2e/run.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",

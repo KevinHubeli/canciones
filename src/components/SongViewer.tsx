@@ -23,6 +23,7 @@ import type { Setlist } from "@/lib/setlists";
 import { useLive } from "@/lib/useLive";
 import { useStoredString, writeStored } from "@/lib/useStoredString";
 import { keepScreenAwake } from "@/lib/wakeLock";
+import { FIT_COLUMN_GAP_PX, fitSong, overflowColumns } from "@/lib/viewerFit";
 import {
   AUTOSCROLL_SPEEDS_PX_PER_SEC,
   DEFAULT_AUTOSCROLL_SPEED_INDEX,
@@ -106,6 +107,11 @@ export default function SongViewer({
   const [columnWidthPx, setColumnWidthPx] = useState<number | null>(null);
   const [isWide, setIsWide] = useState(false);
   const [columnHeightPx, setColumnHeightPx] = useState<number | null>(null);
+  // Celular acostado: se busca que la canción entera entre en pantalla (ver viewerFit).
+  const [landscape, setLandscape] = useState(false);
+  const [fitFontPx, setFitFontPx] = useState<number | null>(null);
+  // La canción no entra entera ni con la letra más chica: las columnas siguen hacia el costado.
+  const [fitOverflows, setFitOverflows] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
 
@@ -131,14 +137,6 @@ export default function SongViewer({
   const bpm = song.bpm ?? null;
   const notes = song.notes?.trim() || null;
 
-  // Ancho de columna "de lectura" ideal para esta canción en particular: la
-  // línea más larga que tenga, así una canción de versos cortos usa menos
-  // ancho por columna (y entran más columnas) que una de versos largos.
-  const readingChars = useMemo(() => {
-    const longest = lines.reduce((max, l) => Math.max(max, parseSongLine(l).lyrics.trimEnd().length), 0);
-    return Math.min(50, Math.max(24, longest));
-  }, [lines]);
-
   // Cuántos caracteres monoespaciados entran en el ancho disponible, al
   // tamaño de letra elegido. Cualquier línea más larga que eso se corta en
   // varias filas (ChordLine + wrapLine) en vez de desbordar la pantalla.
@@ -154,43 +152,43 @@ export default function SongViewer({
       const paddingX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
       const available = container.clientWidth - paddingX - 4;
       if (available <= 0) return;
+      const isLandscape = container.clientWidth > container.clientHeight;
+      setLandscape(isLandscape);
 
       // Se mide con un elemento real (mismas clases que las líneas de
       // letra) en vez de un canvas: un canvas puede resolver la fuente
       // monoespaciada con métricas levemente distintas a como el navegador
       // termina renderizando el texto real, y eso desalineaba el corte.
       const REF_LEN = 100;
-      const chWidth = measureRef.current.getBoundingClientRect().width / REF_LEN || fontSizePx * 0.6;
+      const measuredFontPx = parseFloat(style.fontSize) || fontSizePx;
+      const chWidth = measureRef.current.getBoundingClientRect().width / REF_LEN || measuredFontPx * 0.6;
 
-      // En pantalla ancha (celular horizontal, tablet) sobra espacio a los
-      // costados si dejamos una sola columna que ocupa todo el ancho. Para
-      // esos casos se usa el ancho "de lectura" de esta canción (no todo el
-      // disponible) y se deja que el CSS reparta en 2+ columnas solas; en
-      // vertical se sigue usando el ancho completo, como siempre.
-      const landscape = container.clientWidth > container.clientHeight;
-      const COLUMN_GAP_PX = 40; // 2.5rem, tiene que matchear el columnGap de abajo
-
-      const colWidthPx = readingChars * chWidth + paddingX;
-      const fitsTwoColumns = landscape && container.clientWidth > colWidthPx * 2 + COLUMN_GAP_PX;
-
-      if (fitsTwoColumns) {
-        setMaxCharsPerRow(readingChars);
-        setColumnWidthPx(colWidthPx);
+      // Acostado, primero se intenta que la canción entera entre sin desplazar.
+      const chRatio = chWidth / measuredFontPx;
+      const whole = isLandscape
+        ? fitSong(lines, {
+            width: available,
+            height: container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+            chRatio,
+            reserveLastPx: 44, // el botón del ojo, abajo a la derecha
+          })
+        : null;
+      const fit = whole ?? (isLandscape ? overflowColumns({ width: available, chRatio }) : null);
+      setFitOverflows(isLandscape && !whole);
+      if (fit) {
+        setFitFontPx(fit.fontSizePx);
+        setMaxCharsPerRow(fit.maxChars);
+        setColumnWidthPx(Math.floor(fit.columnWidthPx));
         setIsWide(true);
-        // Un contenedor con columnas necesita una altura explícita en
-        // píxeles para repartir el contenido entre columnas: si la altura
-        // sale solo del flex (flex-1), algunos navegadores no fragmentan
-        // bien y todo se apila en una sola columna igual.
         setColumnHeightPx(container.clientHeight);
-      } else {
-        // No entran 2 columnas de lectura completas: mejor usar todo el
-        // ancho disponible en una sola columna (como en vertical) que dejar
-        // una columna angosta con medio celular vacío al lado.
-        setMaxCharsPerRow(Math.max(4, Math.floor(available / chWidth)));
-        setColumnWidthPx(null);
-        setIsWide(false);
-        setColumnHeightPx(null);
+        return;
       }
+      // Parado: una sola columna con el tamaño de letra que eligió la persona.
+      setFitFontPx(null);
+      setMaxCharsPerRow(Math.max(4, Math.floor(available / (chRatio * fontSizePx))));
+      setColumnWidthPx(null);
+      setIsWide(false);
+      setColumnHeightPx(null);
     }
 
     measure();
@@ -201,7 +199,7 @@ export default function SongViewer({
     // (si no, líneas largas quedaban cortadas a la derecha con la fuente de reemplazo).
     if (measureRef.current) observer.observe(measureRef.current);
     return () => observer.disconnect();
-  }, [fontSizePx, readingChars]);
+  }, [fontSizePx, lines]);
 
   useEffect(() => {
     addRecentSong({ id: song.id, title: song.title, artist: song.artist });
@@ -212,6 +210,8 @@ export default function SongViewer({
 
   // El desfile automático solo existe en vertical: en columnas queda apagado.
   const autoScrollActive = autoScroll && !isWide;
+  // Columnas que no entran en pantalla: se recorren deslizando hacia el costado.
+  const sideScroll = isWide && (fitFontPx === null || fitOverflows);
 
   useEffect(() => {
     if (!autoScrollActive) return;
@@ -309,7 +309,7 @@ export default function SongViewer({
   });
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || isWide || !setIds || index === undefined) return;
+    if (!el || sideScroll || !setIds || index === undefined) return;
 
     const currentIndex = index;
     let startX = 0;
@@ -357,46 +357,108 @@ export default function SongViewer({
       el.removeEventListener("touchend", onEnd);
       el.removeEventListener("touchcancel", onCancel);
     };
-  }, [isWide, setIds, index]);
+  }, [sideScroll, setIds, index]);
+
+  const keyText = displayChord(song.originalKey, semitones, notation, song.originalKey);
+  const backHref = powerId ? `/powers/${powerId}` : "/canciones";
+  const navButton = `flex items-center justify-center rounded-full bg-night/90 text-mist shadow-lg disabled:opacity-30 ${
+    landscape ? "h-7 w-7" : "h-11 w-11"
+  }`;
+  const powerNav =
+    setIds && setIds.length > 0 && index !== undefined ? (
+      <>
+        <button
+          type="button"
+          onClick={() => go(index - 1)}
+          disabled={index <= 0}
+          aria-label="Canción anterior del power"
+          className={navButton}
+        >
+          <ChevronLeft size={landscape ? 16 : 20} aria-hidden />
+        </button>
+        <span
+          aria-label={`Canción ${index + 1} de ${setIds.length}`}
+          className={`rounded-full bg-night/90 text-xs text-lilac-light shadow-lg ${landscape ? "px-2 py-0.5" : "px-3 py-1.5"}`}
+        >
+          {index + 1}/{setIds.length}
+        </span>
+        <button
+          type="button"
+          onClick={() => go(index + 1, true)}
+          disabled={index >= setIds.length - 1}
+          aria-label="Canción siguiente del power"
+          className={navButton}
+        >
+          <ChevronRight size={landscape ? 16 : 20} aria-hidden />
+        </button>
+      </>
+    ) : null;
 
   return (
     <div className="flex h-[100dvh] flex-col">
-      <div className="px-5 pb-2 pt-6 animate-fade-in">
-        <span className="text-xs uppercase tracking-[0.3em] text-lilac-light">
-          {currentSection ? `${currentSection} · ` : ""}
-          {song.artist}
-        </span>
-        <h1 className="font-display text-2xl text-mist">{song.title}</h1>
-        <p className="mt-1 text-xs text-lilac-light">
-          Tono: {displayChord(song.originalKey, semitones, notation, song.originalKey)}
-          {bpm ? ` · ${bpm} BPM` : ""}
-          {song.category ? ` · ${song.category}` : ""}
-          {diagramMode ? " · Tocá un acorde para ver el diagrama" : ""}
-        </p>
-        {capo > 0 && <p className="mt-0.5 text-xs font-medium text-chord-gold">{capoText}</p>}
-        {powerId && <LiveChip state={liveState} powerId={powerId} />}
-        {notes && (
-          <details className="mt-1 text-xs">
-            <summary className="cursor-pointer select-none text-lilac-light">Notas de la canción</summary>
-            <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap text-mist/90">{notes}</p>
-          </details>
-        )}
-      </div>
+      {landscape ? (
+        // Acostado: una sola línea finita, el resto de la pantalla es para la letra.
+        <div className="flex items-center gap-3 px-4 pb-1 pt-1.5 text-xs text-lilac-light">
+          <Link href={backHref} aria-label="Volver" className="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-night/60 text-mist">
+            <ChevronLeft size={16} aria-hidden />
+          </Link>
+          <h1 className="min-w-0 truncate font-display text-sm text-mist">{song.title}</h1>
+          <span className="shrink-0">Tono: {keyText}</span>
+          {capo > 0 && <span className="shrink-0 font-medium text-chord-gold">{capoText}</span>}
+          <span className="min-w-0 truncate">
+            {currentSection ? `${currentSection} · ` : ""}
+            {song.artist}
+          </span>
+          {powerId && (
+            <span className="shrink-0">
+              <LiveChip state={liveState} powerId={powerId} />
+            </span>
+          )}
+          {powerNav && <span className="ml-auto flex shrink-0 items-center gap-1.5">{powerNav}</span>}
+        </div>
+      ) : (
+        <div className="px-5 pb-2 pt-4 animate-fade-in">
+          <div className="flex items-center gap-2">
+            <Link href={backHref} aria-label="Volver" className="-ml-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-night/60 text-mist">
+              <ChevronLeft size={18} aria-hidden />
+            </Link>
+            <span className="text-xs uppercase tracking-[0.3em] text-lilac-light">
+              {currentSection ? `${currentSection} · ` : ""}
+              {song.artist}
+            </span>
+          </div>
+          <h1 className="mt-1 font-display text-2xl text-mist">{song.title}</h1>
+          <p className="mt-1 text-xs text-lilac-light">
+            Tono: {keyText}
+            {bpm ? ` · ${bpm} BPM` : ""}
+            {song.category ? ` · ${song.category}` : ""}
+            {diagramMode ? " · Tocá un acorde para ver el diagrama" : ""}
+          </p>
+          {capo > 0 && <p className="mt-0.5 text-xs font-medium text-chord-gold">{capoText}</p>}
+          {powerId && <LiveChip state={liveState} powerId={powerId} />}
+          {notes && (
+            <details className="mt-1 text-xs">
+              <summary className="cursor-pointer select-none text-lilac-light">Notas de la canción</summary>
+              <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap text-mist/90">{notes}</p>
+            </details>
+          )}
+        </div>
+      )}
 
       <div
         ref={scrollRef}
-        className={`min-h-0 flex-1 overscroll-contain px-5 pb-32 font-mono ${
+        className={`min-h-0 flex-1 overscroll-contain font-mono ${landscape ? "px-4 pb-1" : "px-5 pb-24"} ${
           isWide ? "overflow-x-auto overflow-y-hidden" : "overflow-y-auto overflow-x-hidden"
         }`}
         style={{
-          fontSize: `${fontSizePx}px`,
+          fontSize: `${fitFontPx ?? fontSizePx}px`,
           // Se puede hacer zoom con los dedos, pero el navegador solo se encarga del scroll
           // vertical: el deslizar horizontal (siguiente/anterior) lo maneja el visor.
-          touchAction: isWide ? "pan-x pan-y pinch-zoom" : "pan-y pinch-zoom",
+          touchAction: sideScroll ? "pan-x pan-y pinch-zoom" : "pan-y pinch-zoom",
           ...(isWide && columnWidthPx && columnHeightPx
             ? {
                 columnWidth: `${columnWidthPx}px`,
-                columnGap: "2.5rem",
+                columnGap: `${FIT_COLUMN_GAP_PX}px`,
                 columnFill: "auto" as const,
                 height: `${columnHeightPx}px`,
               }
@@ -424,6 +486,7 @@ export default function SongViewer({
             originalKey={song.originalKey}
             interactive={diagramMode}
             maxCharsPerRow={maxCharsPerRow}
+            dense={fitFontPx !== null}
           />
         ))}
       </div>
@@ -452,6 +515,8 @@ export default function SongViewer({
         fontSizePx={fontSizePx}
         onChangeTextSizeIndex={setTextSizeIndex}
         showAutoScroll={!isWide}
+        compact={landscape}
+        autoTextSize={fitFontPx !== null}
         wakeState={wakeActive ? "on" : "off"}
       />
 
@@ -481,36 +546,9 @@ export default function SongViewer({
         <ChordDiagramPopover chord={activeChord} onClose={() => setActiveChord(null)} />
       )}
 
-      {setIds && setIds.length > 0 && index !== undefined && (
-        <div
-          role="group"
-          aria-label="Canciones del power"
-          className="fixed bottom-24 left-4 z-40 flex items-center gap-2"
-        >
-          <button
-            type="button"
-            onClick={() => go(index - 1)}
-            disabled={index <= 0}
-            aria-label="Canción anterior del power"
-            className="flex h-12 w-12 items-center justify-center rounded-full bg-night/90 text-mist shadow-lg disabled:opacity-30"
-          >
-            <ChevronLeft size={20} aria-hidden />
-          </button>
-          <span
-            aria-label={`Canción ${index + 1} de ${setIds.length}`}
-            className="rounded-full bg-night/90 px-3 py-1.5 text-xs text-lilac-light shadow-lg"
-          >
-            {index + 1}/{setIds.length}
-          </span>
-          <button
-            type="button"
-            onClick={() => go(index + 1, true)}
-            disabled={index >= setIds.length - 1}
-            aria-label="Canción siguiente del power"
-            className="flex h-12 w-12 items-center justify-center rounded-full bg-night/90 text-mist shadow-lg disabled:opacity-30"
-          >
-            <ChevronRight size={20} aria-hidden />
-          </button>
+      {powerNav && !landscape && (
+        <div role="group" aria-label="Canciones del power" className="fixed bottom-4 left-4 z-40 flex items-center gap-2">
+          {powerNav}
         </div>
       )}
     </div>

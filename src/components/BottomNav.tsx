@@ -15,9 +15,9 @@ export default function BottomNav() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  // Viendo una canción dentro de un power: se oculta la barra para que se
-  // sienta como una presentación, con toda la pantalla para la letra.
-  if (searchParams.get("set")) return null;
+  // Viendo una canción (suelta o dentro de un power) la barra se oculta: toda la
+  // pantalla es para la letra. El visor trae su propio botón para volver.
+  if (searchParams.get("set") || /^\/canciones\/[^/]+/.test(pathname)) return null;
 
   return (
     <nav aria-label="Navegación principal" className="fixed inset-x-0 bottom-0 z-40 flex justify-center pb-[max(1rem,env(safe-area-inset-bottom))]">

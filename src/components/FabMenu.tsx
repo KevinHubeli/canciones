@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import {
   EyeOff,
   ListMusic,
@@ -13,6 +13,8 @@ import {
   Eye,
   MonitorOff,
   MonitorSmartphone,
+  Maximize,
+  Minimize,
 } from "lucide-react";
 import type { ChordNotation } from "@/lib/chords";
 import { MAX_CAPO } from "@/lib/viewerPrefs";
@@ -49,7 +51,16 @@ type Props = {
   showAutoScroll?: boolean;
   /** Si el celular mantiene la pantalla encendida (Wake Lock). */
   wakeState: WakeState;
+  /** Celular acostado: el botón se achica y se pega a la esquina. */
+  compact?: boolean;
+  /** El visor está eligiendo solo el tamaño de letra (canción entera en pantalla). */
+  autoTextSize?: boolean;
 };
+
+function subscribeFullscreen(onChange: () => void) {
+  document.addEventListener("fullscreenchange", onChange);
+  return () => document.removeEventListener("fullscreenchange", onChange);
+}
 
 type PanelId = "tone" | "text" | "speed" | null;
 
@@ -78,7 +89,16 @@ export default function FabMenu({
   onChangeTextSizeIndex,
   showAutoScroll = true,
   wakeState,
+  compact = false,
+  autoTextSize = false,
 }: Props) {
+  const fullscreen = useSyncExternalStore(
+    subscribeFullscreen,
+    () => document.fullscreenElement !== null,
+    () => false
+  );
+  // iPhone no deja poner una página en pantalla completa: ahí el botón no aparece.
+  const canFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
   const [panel, setPanel] = useState<PanelId>(null);
   const menuId = useId();
   const visiblePanel = menuOpen ? panel : null;
@@ -96,7 +116,7 @@ export default function FabMenu({
     <div
       role="group"
       aria-label="Controles del visor"
-      className="fixed bottom-24 right-4 z-40 flex flex-col items-end gap-3"
+      className={`fixed z-40 flex flex-col items-end gap-3 ${compact ? "bottom-2 right-2" : "bottom-4 right-4"}`}
       onKeyDown={(e) => {
         // Escape cierra primero el panel abierto y después el menú.
         if (e.key !== "Escape" || !menuOpen) return;
@@ -108,7 +128,7 @@ export default function FabMenu({
       {menuOpen && (
         <div
           id={menuId}
-          className="flex max-h-[calc(100dvh-11rem)] flex-col items-end gap-3 overflow-y-auto overscroll-contain p-1"
+          className="flex max-h-[calc(100dvh-5rem)] flex-col items-end gap-3 overflow-y-auto overscroll-contain p-1"
         >
           {visiblePanel === "tone" && (
             <Panel title={`Tono: ${keyLabel}`} onClose={() => setPanel(null)}>
@@ -266,8 +286,19 @@ export default function FabMenu({
               onClick={onToggleNotation}
               icon={<Languages size={20} />}
             />
+            {canFullscreen && (
+              <FabButton
+                label={fullscreen ? "Salir de Pantalla Completa" : "Pantalla Completa"}
+                onClick={() => {
+                  if (fullscreen) void document.exitFullscreen().catch(() => {});
+                  else void document.documentElement.requestFullscreen().catch(() => {});
+                }}
+                active={fullscreen}
+                icon={fullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+              />
+            )}
             <FabButton
-              label="Formato del Texto"
+              label={autoTextSize ? "Texto (automático acostado)" : "Formato del Texto"}
               onClick={() => togglePanel("text")}
               active={panel === "text"}
               expanded={panel === "text"}
@@ -302,17 +333,19 @@ export default function FabMenu({
         aria-label={menuOpen ? "Ocultar menú" : "Mostrar menú"}
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}
-        className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent text-night shadow-[0_10px_25px_-8px_rgba(0,0,0,0.5)]"
+        className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent text-night shadow-[0_8px_18px_-8px_rgba(0,0,0,0.5)] transition-opacity ${
+          compact ? "h-9 w-9" : "h-11 w-11"
+        } ${menuOpen ? "" : "opacity-70"}`}
       >
         <Eye
-          size={22}
+          size={18}
           aria-hidden
           className={`absolute transition-all duration-300 ease-out ${
             menuOpen ? "scale-50 rotate-90 opacity-0" : "scale-100 rotate-0 opacity-100"
           }`}
         />
         <EyeOff
-          size={22}
+          size={18}
           aria-hidden
           className={`absolute transition-all duration-300 ease-out ${
             menuOpen ? "scale-100 rotate-0 opacity-100" : "scale-50 -rotate-90 opacity-0"
