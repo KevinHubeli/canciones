@@ -319,6 +319,14 @@ export async function findDuplicateGroups(): Promise<DuplicateGroup[]> {
     .sort((a, b) => a.title.localeCompare(b.title));
 }
 
+/** Título y letra de todas las canciones activas: para reconocer, al importar un power, las que ya están cargadas. */
+export async function listSongBodies(): Promise<{ id: string; title: string; artist: string; body: string }[]> {
+  return getDb()
+    .select({ id: songs.id, title: songs.title, artist: songs.artist, body: songs.body })
+    .from(songs)
+    .where(NOT_DELETED);
+}
+
 export type TitleEntry = { id: string; title: string };
 
 /** Id y título de todas las canciones que no están en la papelera (una sola consulta, para buscar varios duplicados). */

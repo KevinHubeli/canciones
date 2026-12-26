@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { CalendarDays, Download, Eye, Play } from "lucide-react";
 import { getSetlist } from "@/lib/setlists";
+import { getOriginalInfo } from "@/lib/setlistFiles";
 import { UUID_RE } from "@/lib/validation";
 import { displayChord } from "@/lib/chords";
 import { mergeEntries } from "@/lib/dividers";
@@ -49,6 +50,8 @@ export default async function PublicPowerPage({
   if (!UUID_RE.test(id)) notFound();
   const setlist = await loadSetlist(id);
   if (!setlist) notFound();
+  // Si falla, el power se ve igual: solo no aparece el enlace al archivo original.
+  const original = await getOriginalInfo(setlist.id).catch(() => null);
 
   const entries = mergeEntries(setlist.songs, setlist.dividers);
   let songIndex = -1;
@@ -94,6 +97,16 @@ export default async function PublicPowerPage({
           </div>
         )}
       </div>
+
+      {original && (
+        <a
+          href={`/api/setlists/${setlist.id}/original`}
+          className="mx-5 mb-5 flex items-center gap-2 self-start text-sm text-chord-gold underline"
+        >
+          <Download size={14} aria-hidden />
+          Descargar el PowerPoint original ({(original.size / 1024 / 1024).toFixed(1)} MB)
+        </a>
+      )}
 
       {setlist.notes && (
         <p className="mx-5 mb-5 whitespace-pre-wrap rounded-2xl border border-plum/60 bg-night/40 px-4 py-3 text-sm text-lilac-light">

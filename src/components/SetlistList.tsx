@@ -243,7 +243,13 @@ export default function SetlistList() {
 
   return (
     <div className="flex flex-1 flex-col px-5">
-      <div className="mb-4 flex justify-end">
+      <div className="mb-4 flex items-center justify-end gap-2">
+        <Link
+          href="/admin/powers/importar"
+          className="flex h-10 items-center rounded-full border border-plum bg-night/50 px-4 text-sm font-medium text-mist"
+        >
+          Subir PowerPoint
+        </Link>
         <Link
           href="/admin/powers/nuevo"
           className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-night"

@@ -1,4 +1,4 @@
-import { bigint, date, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { bigint, customType, date, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 export const songs = pgTable(
@@ -79,6 +79,21 @@ export const setlists = pgTable("setlists", {
 });
 
 export type SetlistRow = typeof setlists.$inferSelect;
+
+// Los bytes se leen y escriben con encode/decode en SQL (ver src/lib/setlistFiles.ts).
+const bytea = customType<{ data: unknown }>({ dataType: () => "bytea" });
+
+// El PowerPoint original con el que se armó un power (cuando se importó de un archivo).
+export const setlistFiles = pgTable("setlist_files", {
+  setlistId: uuid("setlist_id")
+    .primaryKey()
+    .references(() => setlists.id, { onDelete: "cascade" }),
+  // Nombre del archivo, sin la extensión.
+  name: text("name").notNull(),
+  size: integer("size").notNull(),
+  data: bytea("data").notNull(),
+  uploadedAt: timestamp("uploaded_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // "En vivo": la canción que se está tocando en un power, marcada por quien dirige.
 export const liveSessions = pgTable("live_sessions", {
